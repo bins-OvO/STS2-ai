@@ -470,6 +470,7 @@ but hasn't settled; the agent treats a run of these as a stall (`NoProgressPolic
 - `STS2AIAgent/Multiplayer/TeamOutbox.cs` — one tactical send can pass a pending ordinary chat. Only the latest send may publish a host caption.
 - `STS2AIAgent/Multiplayer/TeamConversation.cs` / `STS2AIAgent/Multiplayer/TeamIntent.cs` / `STS2AIAgent/Multiplayer/TeamQuickCommands.cs` — host ↔ teammate chat, structured intent parsing, and one-click tactical command presets targeting the first standing hittable enemy.
 - `STS2AIAgent/Multiplayer/TeamReplyCaption.cs` — bounds a confirmed teammate reply to one temporary, connection-scoped HUD caption; no model or game action.
+- `STS2AIAgent/Multiplayer/CompanionHudStatus.cs` — describes bounded, verified health and game-state facts for the closed-panel teammate HUD, without another poll or model call.
 - `STS2AIAgent/Multiplayer/TeammateStatus.cs` — the teammate's live status shown on the host.
 - `STS2AIAgent/Multiplayer/CompanionHostWatch.cs` — the companion's host watchdog. The launcher passes `STS2_AGENT_HOST_PID`, and the companion (`AgentRuntime.WatchHostAsync`) quits once the host exits, crashes or is force-killed, so an invisible AI teammate never keeps playing and spending. The host also sends `CloseMainWindow` on a normal shutdown (`LocalDualInstanceLauncher.TryCloseCompanion`).
 

@@ -11,6 +11,24 @@ internal static partial class Loc
     {
         // HUD and long-stage hints.
         map["收起面板时显示队友回复字幕"] = "Show teammate reply captions when the panel is closed";
+        map["收起面板时显示队友状态"] = "Show teammate status when the panel is closed";
+        map["全员已结束回合"] = "All players ended turn";
+        map["游戏动作待处理"] = "Game action pending";
+        map["等待行动阶段"] = "Waiting for player phase";
+        map["等待游戏状态稳定"] = "Waiting for stable state";
+        map["游戏已暂停"] = "Game paused";
+        map["战斗收尾中"] = "Combat wrapping up";
+        map["回合结算中"] = "Resolving turn";
+        map["已结束回合 · 等队友"] = "Ended turn · waiting for party";
+        map["已结束回合"] = "Ended turn";
+        map["出牌动画中"] = "Card animation";
+        map["正在选牌"] = "Selecting card";
+        map["游戏动作执行中"] = "Game action running";
+        map["可行动"] = "Ready to act";
+        map["自动游玩正在暂停"] = "Pausing autoplay";
+        map["自动游玩已暂停"] = "Autoplay paused";
+        map["外部控制模式"] = "External control";
+        map["状态未确认"] = "Status unconfirmed";
         map["还没开始一局：AI 会自己选角出发，也可以你先开一局。"] = "No run has started: the AI can pick a character and embark, or you can start a run first.";
         map["等你在自己的窗口里操作。"] = "Waiting for you to act in your own window.";
         map["模型响应较慢，可以暂停后换模型。"] = "The model is slow to respond; you can pause and choose another model.";

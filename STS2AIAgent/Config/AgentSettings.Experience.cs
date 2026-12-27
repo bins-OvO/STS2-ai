@@ -60,6 +60,9 @@ internal sealed partial class AgentSettings
     /// <summary>Show confirmed replies on the human host's screen while the panel is closed.</summary>
     public bool ShowTeamReplyCaptions { get; set; } = true;
 
+    /// <summary>Show the companion's last verified state in a compact HUD when the panel is closed.</summary>
+    public bool ShowTeammateStatusHud { get; set; } = true;
+
     /// <summary>The key that pauses or resumes auto-play. Empty means no key.</summary>
     public string PauseHotkey { get; set; } = "F7";
 

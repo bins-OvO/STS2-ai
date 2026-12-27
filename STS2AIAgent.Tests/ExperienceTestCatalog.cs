@@ -128,5 +128,9 @@ internal static class ExperienceTestCatalog
         yield return ("Experience.TeamCaption.PlainUnicode", () => Task.Run(TeamReplyCaptionTests.CompactWithoutSplittingGraphemes));
         yield return ("Experience.TeamCaption.Layout", () => Task.Run(TeamReplyCaptionTests.StaysClearOfBannerAndCards));
         yield return ("Experience.TeamCaption.Wiring", () => Task.Run(TeamReplyCaptionTests.DrawsConfirmedReplyWithoutCapturingInput));
+        yield return ("Experience.TeamStatus.ObservedStates", () => Task.Run(CompanionHudStatusTests.ReadsOnlyObservedCombatState));
+        yield return ("Experience.TeamStatus.HonestFallback", () => Task.Run(CompanionHudStatusTests.UnknownAndPauseStayHonest));
+        yield return ("Experience.TeamStatus.Cache", CompanionHudStatusTests.ExistingVerifiedReadPopulatesAndInvalidatesTheCache);
+        yield return ("Experience.TeamStatus.LayoutAndWiring", () => Task.Run(CompanionHudStatusTests.SharesLayoutAndKeepsExistingHudControls));
     }
 }

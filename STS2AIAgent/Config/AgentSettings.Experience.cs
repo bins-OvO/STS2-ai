@@ -57,6 +57,9 @@ internal sealed partial class AgentSettings
     /// <summary>The in-game intent layer drawn over the game: <c>off</c>, <c>minimal</c> (banner only) or <c>full</c>.</summary>
     public string HudMode { get; set; } = HudFull;
 
+    /// <summary>Show confirmed replies on the human host's screen while the panel is closed.</summary>
+    public bool ShowTeamReplyCaptions { get; set; } = true;
+
     /// <summary>The key that pauses or resumes auto-play. Empty means no key.</summary>
     public string PauseHotkey { get; set; } = "F7";
 

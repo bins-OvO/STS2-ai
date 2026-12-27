@@ -22,6 +22,21 @@ internal sealed partial class AgentRuntime
     /// <see cref="Volatile"/> so the overlay tick never catches a half-written timestamp.
     /// </summary>
     private long _teamMessageStartedAtMs;
+    private TeamReplyCaption? _teamReplyCaption;
+
+    // Only inspect the current companion if there is something fresh to show. No network, history
+    // copy, or model request on the HUD tick. An in-flight reply from a retired seat cannot leak
+    // onto the next seat's HUD.
+    public string? CurrentTeamReplyCaption
+    {
+        get
+        {
+            var caption = Volatile.Read(ref _teamReplyCaption);
+            return caption is not null && caption.IsFresh(Environment.TickCount64)
+                ? caption.ForConnection(LocalDualInstanceLauncher.Connection)
+                : null;
+        }
+    }
 
     /// <summary>
     /// The teammate's own screen was COMBAT on the last live-status refresh. Deliberately not the
@@ -113,7 +128,10 @@ internal sealed partial class AgentRuntime
             // teammate's combat flag; the text that used to be frozen here would stop the seconds.
             RaiseChanged();
             var reply = await connection.SendMessageAsync(text, intent, cancellationToken);
-            _teamConversation.Add("assistant", reply.Length > TeamConversation.MaxMessageLength ? reply[..TeamConversation.MaxMessageLength] : reply);
+            if (reply.Length > TeamConversation.MaxMessageLength) reply = reply[..TeamConversation.MaxMessageLength];
+            _teamConversation.Add("assistant", reply);
+            Volatile.Write(ref _teamReplyCaption, TeamReplyCaption.Publish(
+                Volatile.Read(ref _teamReplyCaption), connection, reply, Environment.TickCount64));
             _teamStatus = Loc.T("队友已回复。你的建议会作为后续决策的参考。");
         }
         catch (Exception ex)

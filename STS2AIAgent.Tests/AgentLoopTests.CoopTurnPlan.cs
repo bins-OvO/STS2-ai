@@ -14,7 +14,7 @@ internal static partial class AgentLoopTests
     // Compact public facts only. Enemy 1 and enemy 0 deliberately share a model id.
     private static string CoopFrame(int[] hand, bool ended = false, int? vulnerable = null, bool strength = false,
         int? dead = null, int? kill = null, int turn = 1, bool connected = true, bool settled = true,
-        bool reserve = false, bool unknown = false, int energy = 3)
+        bool reserve = false, bool unknown = false, int energy = 3, bool ally = false)
     {
         var enemies = new[] { 0, 1 };
         return JsonSerializer.Serialize(new
@@ -26,13 +26,14 @@ internal static partial class AgentLoopTests
                 player = new { hp = "40/80", energy, powers = strength ? new[] { "STRENGTH_POWER 2: 力量" } : [] },
                 players = new[]
                 {
-                    new { is_local = true, is_alive = true, is_connected = true, energy, ready_to_end_turn = false },
-                    new { is_local = false, is_alive = true, is_connected = connected, energy = 2, ready_to_end_turn = ended }
+                    new { player_id = "me", slot_index = 0, is_local = true, is_alive = true, is_connected = true, energy, ready_to_end_turn = false },
+                    new { player_id = "peer", slot_index = 1, is_local = false, is_alive = true, is_connected = connected, energy = 2, ready_to_end_turn = ended }
                 },
                 hand = hand.Select((cid, i) => new
                 {
                     i, cid, playable = true, energy_cost = cid == 13 ? 2 : 1, star_cost = 0, mods = Array.Empty<string>(),
                     card_id = cid switch { 12 => "DEFEND_IRONCLAD", 13 => "BASH", 14 => "INFLAME", _ => "STRIKE_IRONCLAD" },
+                    target = cid is 12 or 14 ? null : ally ? "player" : "enemies",
                     targets = cid is 12 or 14 ? [] : enemies.Where(e => e != dead).ToArray(),
                     vs = enemies.Where(e => e != dead).Select(enemy => new
                     {
@@ -42,7 +43,7 @@ internal static partial class AgentLoopTests
                 }),
                 enemies = enemies.Select(i => new
                 {
-                    i, enemy_id = "TWIN", alive = i != dead, hittable = i != dead,
+                    i, enemy_id = "TWIN", instance_id = 101 + i, alive = i != dead, hittable = i != dead,
                     powers = i == vulnerable ? new[] { "VULNERABLE_POWER 2 [debuff]: 易伤" } : []
                 }),
                 threat = new { lethal = false, kill_options = new[] { new { enemy = 0, killable = reserve, cids = new[] { 11, 15 } } } }
@@ -181,6 +182,52 @@ internal static partial class AgentLoopTests
         tail.CompactStateJson = CoopFrame([11], ended: true);
         Assert.Equal(TurnPlanStopReasons.TurnChanged, (await PlayCoop(tail, Hit, "stale-tail", autopilot: true)).PlanStopReason);
         Assert.Equal(1, tail.ActCalls);
+    }
+
+    public static async Task Coop_BindLiveTargets()
+    {
+        var ids = new Game.CombatInstanceIds();
+        var creature = new string('a', 3);
+        var twin = new string('a', 3);
+        Assert.Equal(ids.For(creature), ids.For(creature));
+        Assert.True(ids.For(creature) != ids.For(twin), "Even value-equal creatures need distinct IDs.");
+
+        var original = CoopFrame([11], ended: true);
+        var ally = CoopFrame([11], ended: true, ally: true, unknown: true);
+        var swapped = original.Replace("101", "103").Replace("102", "101").Replace("103", "102");
+        foreach (var (start, latest, args, scenario) in new[]
+        {
+            (original, swapped, Hit, "twin-swapped"),
+            (original, original.Replace("101", "999"), Hit, "twin-respawned"),
+            (original, original.Replace("instance_id", "missing"), Hit, "missing-instance-id"),
+            (original, original.Replace("101", "102"), Hit, "ambiguous-instance-id"),
+            (ally, ally.Replace("peer", "different"), Hit.Replace("index\":0", "index\":1"), "ally-replaced"),
+            (ally, ally.Replace("player_id", "unknown"), Hit.Replace("index\":0", "index\":1"), "ally-id-missing"),
+            (CoopFrame([11], kill: 1), original.Replace("102", "199"), Hit, "promoted-lethal-replaced")
+        })
+        {
+            var bridge = PlanBridge();
+            bridge.CompactStateJson = start;
+            bridge.AtDispatchStateJson = latest;
+            var result = await PlayCoop(bridge, args, scenario);
+            Assert.Equal(TurnPlanStopReasons.TargetGone, result.PlanStopReason, scenario);
+            Assert.Equal(0, bridge.ActCalls, scenario);
+        }
+
+        var hold = PlanBridge();
+        hold.CompactStateJson = CoopFrame([11]);
+        hold.OnWait = n => { if (n == 3) hold.CompactStateJson = swapped; };
+        Assert.Equal(TurnPlanStopReasons.TargetGone, (await PlayCoop(hold, Hit, "twin-moved-during-hold")).PlanStopReason);
+        Assert.Equal(0, hold.ActCalls);
+        var tail = PlanBridge(CoopFrame([15], ended: true).Replace("101", "199"));
+        tail.CompactStateJson = CoopFrame([11, 15], ended: true);
+        Assert.Equal(TurnPlanStopReasons.TargetGone, (await PlayCoop(tail, TwoHits, "twin-moved-between-cards")).PlanStopReason);
+        Assert.Equal(1, tail.ActCalls);
+
+        var unchanged = PlanBridge();
+        unchanged.CompactStateJson = ally;
+        await PlayCoop(unchanged, Hit.Replace("index\":0", "index\":1"), "same-ally");
+        Assert.Equal(1, unchanged.ActLog.Single().Target);
     }
 
     public static async Task Coop_NoReplay()

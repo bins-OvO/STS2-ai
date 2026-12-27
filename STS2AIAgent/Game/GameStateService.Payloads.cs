@@ -1027,7 +1027,7 @@ internal sealed class CombatHandCardPayload
 internal sealed class CombatEnemyPayload
 {
     public int index { get; init; }
-
+    internal long? InstanceId { get; init; } // Companion plan binding, omitted from the raw API.
     public string enemy_id { get; init; } = string.Empty;
 
     public string name { get; init; } = string.Empty;

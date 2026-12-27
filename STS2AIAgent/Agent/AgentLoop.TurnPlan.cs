@@ -125,7 +125,7 @@ internal sealed partial class AgentLoop
 
                 if (coop != null)
                 {
-                    if (coop.Blocked(step, resolved) is { } stopReason) return Receipt(stopReason);
+                    if (coop.Blocked(step, resolved, current) is { } stopReason) return Receipt(stopReason);
                     if (coop.PrepareOrWait(remaining, current, resolved))
                     {
                         reportPhase?.Invoke(PlayPhases.WaitingForGame);
@@ -136,7 +136,7 @@ internal sealed partial class AgentLoop
                     {
                         step = remaining[0];
                         resolved = TurnPlanPolicy.Resolve(step, current, requireCid: true);
-                        if (coop.Blocked(step, resolved) is { } changed) return Receipt(changed);
+                        if (coop.Blocked(step, resolved, current) is { } changed) return Receipt(changed);
                     }
                 }
                 remaining.RemoveAt(0);

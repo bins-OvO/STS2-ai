@@ -49,7 +49,7 @@ internal sealed class CoopTurnPlan(string baseline, CoopTurnPlan.Round round, Tu
             return null;
 
         var plan = TurnPlanPolicy.Parse(argumentsJson);
-        if (plan.First is not { Action: "play_card" or "end_turn" } first)
+        if (plan.First is not { Action: "play_card" or "end_turn" or "use_potion" or "discard_potion" } first)
             return null;
 
         // An index is fresh only in the model's frame. Pin it before waiting or rearranging.
@@ -86,7 +86,7 @@ internal sealed class CoopTurnPlan(string baseline, CoopTurnPlan.Round round, Tu
         {
             var resolved = TurnPlanPolicy.Resolve(step, latest, requireCid: true);
             stop = resolved.StopReason;
-            if (stop == null && resolved.TargetIndex != step.TargetIndex)
+            if (stop == null && (resolved.TargetIndex != step.TargetIndex || !SameTarget(step, resolved, latest)))
                 stop = TurnPlanStopReasons.TargetGone;
         }
         if (stop == null) return;
@@ -122,10 +122,55 @@ internal sealed class CoopTurnPlan(string baseline, CoopTurnPlan.Round round, Tu
         }
     }
 
-    public string? Blocked(PlanStep step, StepResolution resolved)
+    // The immutable planning frame is our binding table, including for a deliberately promoted
+    // lethal/Vulnerable target. Never bind an omitted index to a newly unique survivor.
+    private bool SameTarget(PlanStep step, StepResolution resolved, string latest)
+    {
+        if (step.Action is not ("play_card" or "use_potion")) return true;
+        if (resolved.TargetIndex is not { } target) return step.TargetIndex == null;
+        if (target < 0) return false;
+        if (step.TargetIndex == null && TurnPlanPolicy.Resolve(step, baseline, requireCid: true).TargetIndex != target)
+            return false;
+        using var before = JsonDocument.Parse(baseline);
+        using var after = JsonDocument.Parse(latest);
+        var expected = Identity(before.RootElement);
+        return expected != null && expected == Identity(after.RootElement);
+
+        string? Identity(JsonElement root)
+        {
+            var combat = Field(root, "combat");
+            var item = step.Action == "play_card"
+                ? Items(combat, "hand").FirstOrDefault(c => Cid(c) == step.CardCid)
+                : Items(Field(root, "run"), "potions").FirstOrDefault(p => Number(p, "i") == step.OptionIndex);
+            if (!Items(item, "targets").Any(t => t.ValueKind == JsonValueKind.Number && t.TryGetInt32(out var i) && i == target))
+                return null;
+            var kind = (Text(item, "target") ?? Text(item, "target_index_space") ?? Text(item, "target_type"))?.ToLowerInvariant();
+            if (kind is "player" or "players" or "ally" or "anyally" or "anyplayer")
+            {
+                // ResolvePlayerTarget addresses the ordered array, not the run's slot number.
+                var players = Items(combat, "players").ToArray();
+                if (target >= players.Length || Flag(players[target], "is_alive") != true) return null;
+                var id = Text(players[target], "player_id");
+                return !string.IsNullOrWhiteSpace(id) && players.Count(p => Text(p, "player_id") == id) == 1
+                    ? "player:" + id : null;
+            }
+            if (kind is not ("enemy" or "enemies" or "anyenemy")) return null;
+            var enemies = Items(combat, "enemies").ToArray();
+            if (target >= enemies.Length) return null;
+            var enemy = enemies[target];
+            if (Number(enemy, "i") != target || Flag(enemy, "alive") != true || Flag(enemy, "hittable") != true)
+                return null;
+            static long? Instance(JsonElement e) => Field(e, "instance_id") is { ValueKind: JsonValueKind.Number } key
+                && key.TryGetInt64(out var id) && id > 0 ? id : null;
+            return Instance(enemy) is { } instance && enemies.Count(e => Instance(e) == instance) == 1
+                ? "enemy:" + instance : null;
+        }
+    }
+
+    public string? Blocked(PlanStep step, StepResolution resolved, string latest)
     {
         if (!resolved.Ok) return resolved.StopReason;
-        if (step.TargetIndex != null && resolved.TargetIndex == null) return TurnPlanStopReasons.TargetGone;
+        if (!SameTarget(step, resolved, latest)) return TurnPlanStopReasons.TargetGone;
         if (step.Action != "play_card" || step.CardCid is not { } cid) return null;
         if (round.Unconfirmed.Contains(cid)) return TurnPlanStopReasons.OutcomeUnknown;
         return _sent.Contains(cid) ? TurnPlanStopReasons.CardGone : null;

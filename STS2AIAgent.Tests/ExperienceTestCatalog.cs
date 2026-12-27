@@ -52,6 +52,7 @@ internal static class ExperienceTestCatalog
         yield return ("Experience.Coop.HoldBoundAndEarlyRelease", AgentLoopTests.Coop_HoldBoundAndEarlyRelease);
         yield return ("Experience.Coop.LethalAndFocus", AgentLoopTests.Coop_LethalAndFocus);
         yield return ("Experience.Coop.RecheckAtWaitAndDispatch", AgentLoopTests.Coop_RecheckAtWaitAndDispatch);
+        yield return ("Experience.Coop.BindLiveTargets", AgentLoopTests.Coop_BindLiveTargets);
         yield return ("Experience.Coop.NoReplay", AgentLoopTests.Coop_NoReplay);
         yield return ("Experience.Coop.ReplansRememberUnconfirmedCards", AgentLoopTests.Coop_ReplansRememberUnconfirmedCards);
         yield return ("Experience.Coop.InterruptsAndCostBoundaries", AgentLoopTests.Coop_InterruptsAndCostBoundaries);

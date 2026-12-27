@@ -232,6 +232,26 @@ internal static partial class GameStateService
         };
     }
 
+    // Keep the ordinary and solo compact wire shape unchanged. Only companion snapshots
+    // have a local instance binding, and the model never needs to send it back.
+    private sealed class CompactEnemy
+    {
+        public int i { get; init; }
+        public required string enemy_id { get; init; }
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public long? instance_id { get; init; }
+        public required string name { get; init; }
+        public required string hp { get; init; }
+        public int? base_max_hp { get; init; }
+        public int block { get; init; }
+        public string? intent { get; init; }
+        public string? move_id { get; init; }
+        public required string[] powers { get; init; }
+        public required object[] intents { get; init; }
+        public bool alive { get; init; }
+        public bool hittable { get; init; }
+    }
+
     private static object? BuildAgentCombatPayload(
         CombatState? combatState,
         CombatPayload? combat,
@@ -322,10 +342,11 @@ internal static partial class GameStateService
             draw = BuildAgentCardStacks(PileCards(playerCombatState?.DrawPile), glossaryTerms),
             discard = BuildAgentCardStacks(PileCards(playerCombatState?.DiscardPile), glossaryTerms),
             exhaust = BuildAgentCardStacks(PileCards(playerCombatState?.ExhaustPile), glossaryTerms),
-            enemies = combat.enemies.Select(enemy => new
+            enemies = combat.enemies.Select(enemy => new CompactEnemy
             {
                 i = enemy.index,
                 enemy_id = enemy.enemy_id,
+                instance_id = enemy.InstanceId,
                 name = enemy.name,
                 hp = $"{enemy.current_hp}/{enemy.max_hp}",
                 // Unscaled base roll (same dimension as monsters.min_hp/max_hp metadata); hp above is scaled live.

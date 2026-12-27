@@ -449,6 +449,8 @@ internal static partial class GameStateService
         };
     }
 
+    private static readonly CombatInstanceIds EnemyInstanceIds = new();
+
     private static CombatEnemyPayload BuildEnemyPayload(Creature enemy, int index)
     {
         var moveId = enemy.Monster?.NextMove?.Id;
@@ -458,6 +460,7 @@ internal static partial class GameStateService
         {
             index = index,
             enemy_id = enemy.ModelId.Entry,
+            InstanceId = InstanceRole.IsCompanion ? EnemyInstanceIds.For(enemy) : null,
             name = enemy.Name,
             current_hp = enemy.CurrentHp,
             max_hp = enemy.MaxHp,

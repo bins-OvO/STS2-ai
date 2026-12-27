@@ -52,6 +52,8 @@ internal static class ExperienceTestCatalog
         yield return ("Experience.TeamReplies.ExpireWhenTwinTakesSlot", AgentLoopTests.TeamReplies_ExpireWhenTwinTakesSlot);
         yield return ("Experience.TeamReplies.BudgetAndPriority", AgentLoopTests.TeamReplies_BudgetAndPriority);
         yield return ("Experience.TeamReplies.Interruptions", AgentLoopTests.TeamReplies_Interruptions);
+        yield return ("Experience.TeamReplies.ProductionTransportWhilePending", AgentLoopTests.TeamReplies_ProductionTransportWhilePending);
+        yield return ("Experience.TeamReplies.ProductionTransportRetryAndCancellation", AgentLoopTests.TeamReplies_ProductionTransportRetryAndCancellation);
         yield return ("Experience.Coop.SetupBeforeStrike", AgentLoopTests.Coop_SetupBeforeStrike);
         yield return ("Experience.Coop.HumanBuffAndIndependentBlock", AgentLoopTests.Coop_HumanBuffAndIndependentBlock);
         yield return ("Experience.Coop.HoldBoundAndEarlyRelease", AgentLoopTests.Coop_HoldBoundAndEarlyRelease);

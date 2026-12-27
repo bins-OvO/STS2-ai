@@ -49,6 +49,7 @@ internal static class ExperienceTestCatalog
         yield return ("Experience.PromptDiet.BadInput", () => Task.Run(PromptStateDietTests.BadInputPassesThrough));
         yield return ("Experience.TeamReplies.PlayWhileReplyPending", AgentLoopTests.TeamReplies_PlayWhileReplyPending);
         yield return ("Experience.TeamReplies.SignalsAndEpochs", AgentLoopTests.TeamReplies_SignalsAndEpochs);
+        yield return ("Experience.TeamReplies.ExpireWhenTwinTakesSlot", AgentLoopTests.TeamReplies_ExpireWhenTwinTakesSlot);
         yield return ("Experience.TeamReplies.BudgetAndPriority", AgentLoopTests.TeamReplies_BudgetAndPriority);
         yield return ("Experience.TeamReplies.Interruptions", AgentLoopTests.TeamReplies_Interruptions);
         yield return ("Experience.Coop.SetupBeforeStrike", AgentLoopTests.Coop_SetupBeforeStrike);

@@ -223,12 +223,12 @@ internal sealed partial class AgentRuntime
             // Only the game thread's fresh read can establish a different active session.
             var runId = id.GetString();
             lock (_gate) { if (_sessionRunId != runId) return; }
-            _teamConversation.ObserveCombatScope(TeamConversation.CombatScopeFromStateJson(json));
+            _teamConversation.ObserveCombatScope(TeamConversation.CombatScopeFromStateJson(json), json);
             ObserveSessionRunBoundary(runId);
             return;
         }
 
-        _teamConversation.ObserveCombatScope(TeamConversation.CombatScopeFromStateJson(json));
+        _teamConversation.ObserveCombatScope(TeamConversation.CombatScopeFromStateJson(json), json);
     }
 
     private IReadOnlyList<DecisionLogEntry> RecentDecisionsForMemory() => _sessionMemory.Snapshot();

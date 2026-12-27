@@ -127,7 +127,7 @@ internal static partial class AgentLoopTests
         Assert.False(f.History.Snapshot().Any(t => t.Text.Contains("obsolete")));
         var old = f.History.Version;
         f.History.ObserveCombatScope("|-1|2");
-        Assert.Null(f.History.Receive(old, "|-1|1", "late", TeamIntent.ForFocusFire(0)));
+        Assert.Null(f.History.Receive(old, "|-1|1", "late", TeamIntent.ForFocusFire(0), f.Bridge.CompactStateJson));
         Assert.Null(f.History.LatestFocusFire());
         Assert.Null(f.History.LatestIntent(TeamIntent.TargetAnnounce));
         Assert.False(f.History.BuildTeamContext()!.Contains("hit right"));
@@ -137,6 +137,27 @@ internal static partial class AgentLoopTests
         f.Bridge.CompactStateJson = """{"screen":"MAP"}""";
         Assert.Contains("未采用", await f.Send("wrong screen", TeamIntent.ForFocusFire(0)));
         Assert.Equal(1, f.Client.Sent);
+        Assert.Equal(0, f.Bridge.ActCalls);
+    }
+
+    public static async Task TeamReplies_ExpireWhenTwinTakesSlot()
+    {
+        var f = new ReplyFixture();
+        await f.Send("taking left", TeamIntent.ForFocusFire(0));
+        var frame = f.Bridge.CompactStateJson;
+        var scope = TeamConversation.CombatScopeFromStateJson(frame);
+        f.History.ObserveCombatScope(scope, frame);
+        Assert.NotNull(f.History.LatestFocusFire());
+        await f.Send("all hit right", TeamIntent.ForTargetAnnounce(1));
+        Assert.False(f.History.BuildTeamContext()!.Contains("taking left"));
+        Assert.Contains("all hit right", f.History.BuildTeamContext()!);
+        f.History.ObserveCombatScope(scope, frame.Replace("102", "203"));
+        Assert.Null(f.History.LatestFocusFire());
+        Assert.Null(f.History.BuildDecisionContext());
+        Assert.Equal(2, f.History.Snapshot().Count);
+        f.Bridge.CompactStateJson = CoopFrame([11], dead: 1);
+        Assert.Contains("未采用", await f.Send("already dead", TeamIntent.ForTargetAnnounce(1)));
+        Assert.Equal(0, f.Client.Sent);
         Assert.Equal(0, f.Bridge.ActCalls);
     }
 

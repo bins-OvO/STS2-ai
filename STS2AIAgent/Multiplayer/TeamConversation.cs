@@ -14,19 +14,25 @@ internal sealed class TeamConversation
 
     private long _version;
     private long _scopeEpoch;
+    private (int Index, long Id)? _announcedEnemy;
     private readonly record struct Turn(string Role, string Text, TeamIntent? Intent, long Epoch);
     internal sealed record Incoming(long Version, IReadOnlyList<ChatTurn> History);
     internal long Version { get { lock (_gate) return _version; } }
 
     // Snapshot, input and scope form one transaction. A delayed game read must not restore
     // a superseded turn, and a reply must not outlive a clear, a signal or a turn change.
-    internal Incoming? Receive(long expected, string? liveScope, string text, TeamIntent? intent)
+    internal Incoming? Receive(long expected, string? liveScope, string text, TeamIntent? intent, string state)
     {
         lock (_gate)
         {
             if (expected != _version) return null;
-            ObserveCombatScope(liveScope);
-            if (IsTarget(intent) && _combatScope == null) return null;
+            ObserveCombatScope(liveScope, state);
+            if (IsTarget(intent))
+            {
+                if (_combatScope == null || intent?.enemy_index is not { } index
+                    || CoopTurnPlan.LiveEnemyId(state, index) is not { } id) return null;
+                _announcedEnemy = (index, id);
+            }
             var history = _turns.Where(Current).Select(t => new ChatTurn { Role = t.Role, Text = t.Text }).ToArray();
             Add("user", text, intent);
             return new Incoming(_version, history);
@@ -58,12 +64,19 @@ internal sealed class TeamConversation
     /// Updates the current combat-turn scope so single-turn targeting signals (<c>focus_fire</c> and
     /// <c>target_announce</c>) expire automatically on the next turn or once combat ends.
     /// </summary>
-    public void ObserveCombatScope(string? combatScope)
+    public void ObserveCombatScope(string? combatScope, string? state = null)
     {
         lock (_gate)
         {
             var scope = string.IsNullOrWhiteSpace(combatScope) ? null : combatScope.Trim();
-            if (_scopeObserved && scope == _combatScope) return;
+            if (_scopeObserved && scope == _combatScope)
+            {
+                // A turn can survive a kill or a spawn. A tactical hint belongs to the
+                // original creature, even when another copy now occupies its index.
+                if (_announcedEnemy is not { } enemy || state == null
+                    || CoopTurnPlan.LiveEnemyId(state, enemy.Index) == enemy.Id) return;
+            }
+            _announcedEnemy = null;
             _scopeObserved = true;
             _combatScope = scope;
             _scopeEpoch++;
@@ -119,6 +132,7 @@ internal sealed class TeamConversation
             throw new ArgumentException(Loc.T("队伍消息需要包含 1–{0} 个字符。", MaxMessageLength));
         lock (_gate)
         {
+            if (IsTarget(intent)) _scopeEpoch++; // A newer assignment supersedes the older one.
             _turns.Add(new Turn(role, text, intent, _scopeEpoch));
             _version++;
             if (_turns.Count > 12) _turns.RemoveRange(0, _turns.Count - 12);
@@ -255,6 +269,7 @@ internal sealed class TeamConversation
         {
             _turns.Clear();
             _scopeObserved = false;
+            _announcedEnemy = null;
             _combatScope = null;
             _scopeEpoch++;
             _version++;

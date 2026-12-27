@@ -155,16 +155,31 @@ internal sealed class CoopTurnPlan(string baseline, CoopTurnPlan.Round round, Tu
                     ? "player:" + id : null;
             }
             if (kind is not ("enemy" or "enemies" or "anyenemy")) return null;
-            var enemies = Items(combat, "enemies").ToArray();
-            if (target >= enemies.Length) return null;
-            var enemy = enemies[target];
-            if (Number(enemy, "i") != target || Flag(enemy, "alive") != true || Flag(enemy, "hittable") != true)
-                return null;
-            static long? Instance(JsonElement e) => Field(e, "instance_id") is { ValueKind: JsonValueKind.Number } key
-                && key.TryGetInt64(out var id) && id > 0 ? id : null;
-            return Instance(enemy) is { } instance && enemies.Count(e => Instance(e) == instance) == 1
-                ? "enemy:" + instance : null;
+            return LiveEnemyId(combat, target) is { } instance ? "enemy:" + instance : null;
         }
+    }
+
+    internal static long? LiveEnemyId(string state, int target)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(state);
+            return LiveEnemyId(Field(doc.RootElement, "combat"), target);
+        }
+        catch (JsonException) { return null; }
+    }
+
+    private static long? LiveEnemyId(JsonElement combat, int target)
+    {
+        var enemies = Items(combat, "enemies").ToArray();
+        if (target < 0 || target >= enemies.Length) return null;
+        var enemy = enemies[target];
+        if (Number(enemy, "i") != target || Flag(enemy, "alive") != true || Flag(enemy, "hittable") != true)
+            return null;
+        static long? Instance(JsonElement e) => Field(e, "instance_id") is { ValueKind: JsonValueKind.Number } key
+            && key.TryGetInt64(out var id) && id > 0 ? id : null;
+        return Instance(enemy) is { } instance && enemies.Count(e => Instance(e) == instance) == 1
+            ? instance : null;
     }
 
     public string? Blocked(PlanStep step, StepResolution resolved, string latest)

@@ -192,17 +192,22 @@ internal static partial class AgentLoopTests
         Assert.Equal(ids.For(creature), ids.For(creature));
         Assert.True(ids.For(creature) != ids.For(twin), "Even value-equal creatures need distinct IDs.");
 
+        const string allyHit = """{"action":"play_card","card_cid":11,"target_index":1}""";
+        const string implicitHit = """{"action":"play_card","card_cid":11}""";
         var original = CoopFrame([11], ended: true);
         var ally = CoopFrame([11], ended: true, ally: true, unknown: true);
         var swapped = original.Replace("101", "103").Replace("102", "101").Replace("103", "102");
         foreach (var (start, latest, args, scenario) in new[]
         {
             (original, swapped, Hit, "twin-swapped"),
+            (original.Replace("instance_id", "missing"), original, Hit, "missing-at-planning"),
+            (CoopFrame([11], ended: true, dead: 1), CoopFrame([11], ended: true, dead: 1).Replace("101", "999"),
+                implicitHit, "implicit-twin-replaced"),
             (original, original.Replace("101", "999"), Hit, "twin-respawned"),
             (original, original.Replace("instance_id", "missing"), Hit, "missing-instance-id"),
             (original, original.Replace("101", "102"), Hit, "ambiguous-instance-id"),
-            (ally, ally.Replace("peer", "different"), Hit.Replace("index\":0", "index\":1"), "ally-replaced"),
-            (ally, ally.Replace("player_id", "unknown"), Hit.Replace("index\":0", "index\":1"), "ally-id-missing"),
+            (ally, ally.Replace("peer", "different"), allyHit, "ally-replaced"),
+            (ally, ally.Replace("player_id", "unknown"), allyHit, "ally-id-missing"),
             (CoopFrame([11], kill: 1), original.Replace("102", "199"), Hit, "promoted-lethal-replaced")
         })
         {
@@ -214,6 +219,11 @@ internal static partial class AgentLoopTests
             Assert.Equal(0, bridge.ActCalls, scenario);
         }
 
+        var survivor = PlanBridge();
+        survivor.CompactStateJson = original;
+        survivor.OnWait = n => { if (n == 2) survivor.CompactStateJson = CoopFrame([11], ended: true, dead: 1); };
+        Assert.Equal(TurnPlanStopReasons.TargetGone, (await PlayCoop(survivor, implicitHit, "newly-unique-survivor")).PlanStopReason);
+        Assert.Equal(0, survivor.ActCalls);
         var hold = PlanBridge();
         hold.CompactStateJson = CoopFrame([11]);
         hold.OnWait = n => { if (n == 3) hold.CompactStateJson = swapped; };
@@ -226,7 +236,7 @@ internal static partial class AgentLoopTests
 
         var unchanged = PlanBridge();
         unchanged.CompactStateJson = ally;
-        await PlayCoop(unchanged, Hit.Replace("index\":0", "index\":1"), "same-ally");
+        await PlayCoop(unchanged, allyHit, "same-ally");
         Assert.Equal(1, unchanged.ActLog.Single().Target);
     }
 

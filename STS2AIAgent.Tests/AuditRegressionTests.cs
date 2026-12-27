@@ -310,7 +310,7 @@ internal static class AuditRegressionTests
         Assert.False(replyBody.Contains("ObserveSessionState", StringComparison.Ordinal));
         var coordinator = AgentSourceFixture.Read("STS2AIAgent/Agent/TeamReplyCoordinator.cs");
         var observePos = coordinator.IndexOf("TeamConversation.CombatScopeFromStateJson(state)", StringComparison.Ordinal);
-        var addPos = coordinator.IndexOf("conversation.Receive(version, scope, text, intent)", StringComparison.Ordinal);
+        var addPos = coordinator.IndexOf("conversation.Receive(version, scope, text, intent, state)", StringComparison.Ordinal);
         Assert.True(observePos > 0 && addPos > observePos, "A fresh combat scope must precede the atomic input and history snapshot.");
 
         var sessionSource = AgentSourceFixture.Read("STS2AIAgent/Agent/AgentRuntime.Session.cs");

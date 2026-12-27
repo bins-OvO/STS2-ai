@@ -27,7 +27,7 @@ internal sealed class TeamReplyCoordinator
             var state = await bridge.GetCompactStateJsonAsync(token);
             token.ThrowIfCancellationRequested();
             var scope = TeamConversation.CombatScopeFromStateJson(state);
-            var incoming = conversation.Receive(version, scope, text, intent);
+            var incoming = conversation.Receive(version, scope, text, intent, state);
             if (incoming == null) return Loc.T("局面已变，未采用这条消息。");
             if (intent != null)
                 return intent.type switch

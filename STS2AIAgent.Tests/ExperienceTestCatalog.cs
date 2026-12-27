@@ -107,5 +107,10 @@ internal static class ExperienceTestCatalog
         yield return ("Experience.Coop.MessageElapsed", () => Task.Run(TeamMessageProgressTests.ElapsedSecondsAreWholeClampedAndClockSafe));
         yield return ("Experience.Coop.MessageWaitingLine", () => Task.Run(TeamMessageProgressTests.WaitingLineNamesTheWaitAndTheCombatReason));
         yield return ("Experience.Coop.MessageClockSafety", () => Task.Run(TeamMessageProgressTests.WaitingLineStaysSaneForImpossibleElapsedValues));
+        yield return ("Experience.TeamCaption.SourceAndExpiry", () => Task.Run(TeamReplyCaptionTests.OnlyTheCurrentCompanionAndOnlyWhileFresh));
+        yield return ("Experience.TeamCaption.NoReplay", () => Task.Run(TeamReplyCaptionTests.DuplicatesDoNotExtendAndNewRepliesReplace));
+        yield return ("Experience.TeamCaption.PlainUnicode", () => Task.Run(TeamReplyCaptionTests.CompactWithoutSplittingGraphemes));
+        yield return ("Experience.TeamCaption.Layout", () => Task.Run(TeamReplyCaptionTests.StaysClearOfBannerAndCards));
+        yield return ("Experience.TeamCaption.Wiring", () => Task.Run(TeamReplyCaptionTests.DrawsConfirmedReplyWithoutCapturingInput));
     }
 }

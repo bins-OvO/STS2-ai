@@ -76,6 +76,8 @@ internal sealed partial class AgentOverlayHost
             new[] { Loc.T("关闭"), Loc.T("仅横幅"), Loc.T("完整") },
             Math.Max(0, Array.IndexOf(HudModes, settings.HudMode)),
             index => PersistExperience(s => s.HudMode = HudModes[index])));
+        controls.Add(ExperienceCheck(Loc.T("收起面板时显示队友回复字幕"), settings.ShowTeamReplyCaptions,
+            (s, on) => s.ShowTeamReplyCaptions = on));
 
         controls.Add(UiFactory.Label(Loc.T("出牌前高亮停顿"), UiFactory.FontBody));
         controls.Add(UiFactory.SegmentedSwitch(

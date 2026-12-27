@@ -10,6 +10,7 @@ internal static partial class Loc
     private static void AddOverhaulEntries(Dictionary<string, string> map)
     {
         // HUD and long-stage hints.
+        map["收起面板时显示队友回复字幕"] = "Show teammate reply captions when the panel is closed";
         map["还没开始一局：AI 会自己选角出发，也可以你先开一局。"] = "No run has started: the AI can pick a character and embark, or you can start a run first.";
         map["等你在自己的窗口里操作。"] = "Waiting for you to act in your own window.";
         map["模型响应较慢，可以暂停后换模型。"] = "The model is slow to respond; you can pause and choose another model.";

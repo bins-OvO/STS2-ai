@@ -78,6 +78,7 @@ internal static class SettingsClone
             CombatMathEnabled = source.CombatMathEnabled,
             VisionMode = source.VisionMode,
             HudMode = source.HudMode,
+            ShowTeamReplyCaptions = source.ShowTeamReplyCaptions,
             PauseHotkey = source.PauseHotkey,
             RunJournalEnabled = source.RunJournalEnabled,
             MaxOutputTokens = source.MaxOutputTokens,

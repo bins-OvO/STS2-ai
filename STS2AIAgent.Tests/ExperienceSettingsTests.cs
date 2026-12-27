@@ -26,6 +26,7 @@ internal static class ExperienceSettingsTests
         Assert.True(settings.CombatMathEnabled);
         Assert.Equal(AgentSettings.VisionOnDemand, settings.VisionMode);
         Assert.Equal(AgentSettings.HudFull, settings.HudMode);
+        Assert.True(settings.ShowTeamReplyCaptions);
         Assert.Equal("F7", settings.PauseHotkey);
         Assert.True(settings.RunJournalEnabled);
         Assert.Null(settings.TurboRestoreFastMode);
@@ -102,6 +103,7 @@ internal static class ExperienceSettingsTests
         source.CombatMathEnabled = false;
         source.VisionMode = AgentSettings.VisionEveryStep;
         source.HudMode = AgentSettings.HudMinimal;
+        source.ShowTeamReplyCaptions = false;
         source.PauseHotkey = "F6";
         source.RunJournalEnabled = false;
         source.MinDecisionIntervalSeconds = 2.5;
@@ -114,6 +116,7 @@ internal static class ExperienceSettingsTests
         Assert.False(clone.CombatMathEnabled);
         Assert.Equal(AgentSettings.VisionEveryStep, clone.VisionMode);
         Assert.Equal(AgentSettings.HudMinimal, clone.HudMode);
+        Assert.False(clone.ShowTeamReplyCaptions);
         Assert.Equal("F6", clone.PauseHotkey);
         Assert.False(clone.RunJournalEnabled);
         Assert.Equal(2.5, clone.MinDecisionIntervalSeconds);

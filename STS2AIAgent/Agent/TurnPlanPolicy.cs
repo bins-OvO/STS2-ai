@@ -9,6 +9,7 @@ internal static class TurnPlanStopReasons
     public const string CardGone = "card_gone";
     public const string CardUnplayable = "card_unplayable";
     public const string TargetGone = "target_gone";
+    public const string TacticalChanged = "tactical_changed";
     public const string IllegalAction = "illegal_action";
     public const string ScreenChanged = "screen_changed";
     public const string TurnChanged = "turn_changed";

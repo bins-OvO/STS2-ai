@@ -130,7 +130,10 @@ internal sealed partial class AgentRuntime
             onActChannelUnreliable: RecordActChannelUnreliable,
             runJournalDigest: stateJson => RunJournalDigestForState(stateJson),
             reportContext: RecordContextRequest,
-            reportSpectatorDwell: ReportSpectatorDwell);
+            reportSpectatorDwell: ReportSpectatorDwell)
+        {
+            TeamFocus = _teamConversation.FocusForFrame
+        };
     }
 
     public AgentSettings Settings

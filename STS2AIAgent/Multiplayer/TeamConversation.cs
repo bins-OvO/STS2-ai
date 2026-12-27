@@ -18,14 +18,34 @@ internal sealed class TeamConversation
     private readonly record struct Turn(string Role, string Text, TeamIntent? Intent, long Epoch);
     internal sealed record Incoming(long Version, IReadOnlyList<ChatTurn> History);
     internal long Version { get { lock (_gate) return _version; } }
+    internal readonly record struct ReadStamp(long Version, long? ScopeEpoch, bool ScopeObserved);
+
+    internal ReadStamp CaptureReadStamp()
+    {
+        lock (_gate) return new ReadStamp(_version, _scopeEpoch, _scopeObserved);
+    }
+
+    // A caller without a captured scope epoch uses the original strict version check.
+    internal Incoming? Receive(long expected, string? liveScope, string text, TeamIntent? intent, string state) =>
+        Receive(new ReadStamp(expected, null, true), liveScope, text, intent, state);
 
     // Snapshot, input and scope form one transaction. A delayed game read must not restore
     // a superseded turn, and a reply must not outlive a clear, a signal or a turn change.
-    internal Incoming? Receive(long expected, string? liveScope, string text, TeamIntent? intent, string state)
+    internal Incoming? Receive(ReadStamp expected, string? liveScope, string text, TeamIntent? intent, string state)
     {
         lock (_gate)
         {
-            if (expected != _version) return null;
+            if (expected.Version != _version)
+            {
+                // A tactical message may overtake only transcript writes in the very same
+                // observed turn, or the single first observation of that turn. A newer
+                // assignment, clear, target retirement or actual scope change still wins.
+                // This is a conversation revision, not a game snapshot sequence.
+                var sameScope = _scopeObserved && _combatScope != null && _combatScope == liveScope;
+                var onlyTranscript = expected.ScopeEpoch == _scopeEpoch;
+                var firstObservation = !expected.ScopeObserved && _scopeEpoch == expected.ScopeEpoch + 1;
+                if (!IsTarget(intent) || !sameScope || (!onlyTranscript && !firstObservation)) return null;
+            }
             ObserveCombatScope(liveScope, state);
             if (IsTarget(intent))
             {

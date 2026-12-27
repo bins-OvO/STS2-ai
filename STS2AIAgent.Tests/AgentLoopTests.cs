@@ -2127,11 +2127,12 @@ internal static partial class AgentLoopTests
         public string Screen { get; set; } = "COMBAT";
 
         public int StateReads { get; private set; }
+        public Func<int, CancellationToken, Task<string>>? OnReadState { get; set; }
 
         public Task<string> GetCompactStateJsonAsync(CancellationToken cancellationToken)
         {
             StateReads++;
-            return Task.FromResult(CompactStateJson);
+            return OnReadState?.Invoke(StateReads, cancellationToken) ?? Task.FromResult(CompactStateJson);
         }
 
         public Task<string> GetRawStateJsonAsync(CancellationToken cancellationToken)

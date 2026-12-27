@@ -140,6 +140,65 @@ internal static partial class AgentLoopTests
         Assert.Equal(0, f.Bridge.ActCalls);
     }
 
+    public static async Task TeamReplies_SignalCanOvertakeTranscriptOnly()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        foreach (var initiallyObserved in new[] { false, true })
+        {
+            var f = new ReplyFixture();
+            var frame = f.Bridge.CompactStateJson;
+            if (initiallyObserved)
+                f.History.ObserveCombatScope(TeamConversation.CombatScopeFromStateJson(frame), frame);
+            var chatRead = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var signalRead = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            f.Bridge.OnReadState = (n, token) => (n == 1 ? chatRead.Task : signalRead.Task).WaitAsync(token);
+            Assert.True(f.Gate.Wait(0)); // Local acknowledgement, not a model call.
+            try
+            {
+                var chat = f.Send("asking", token: deadline.Token);
+                var signal = f.Send("taking right", TeamIntent.ForFocusFire(1), deadline.Token);
+                Assert.Equal(2, f.Bridge.StateReads, "Both reads must start before either is committed.");
+                chatRead.SetResult(frame);
+                Assert.Contains("优先出牌", await chat);
+                signalRead.SetResult(frame);
+                Assert.Contains("你负责", await signal);
+                Assert.Equal(1, f.History.LatestFocusFire()!.enemy_index);
+                Assert.Equal(2, f.History.Snapshot().Count);
+                Assert.Equal(0, f.Client.Sent);
+                Assert.Equal(0, f.Budget.RequestCount);
+            }
+            finally { f.Gate.Release(); }
+        }
+
+        // The same relaxed transcript gate must never admit a superseded assignment or scope.
+        foreach (var mode in new[] { "new-signal", "turn", "round-trip", "clear", "twin" })
+        {
+            var f = new ReplyFixture();
+            var frame = f.Bridge.CompactStateJson;
+            var scope = TeamConversation.CombatScopeFromStateJson(frame);
+            await f.Send("original", TeamIntent.ForFocusFire(0), deadline.Token);
+            var delayedRead = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            f.Bridge.OnReadState = (n, token) => n == 2 ? delayedRead.Task.WaitAsync(token) : Task.FromResult(frame);
+            var stale = f.Send("obsolete", TeamIntent.ForFocusFire(1), deadline.Token);
+            switch (mode)
+            {
+                case "new-signal": await f.Send("latest", TeamIntent.ForTargetAnnounce(0), deadline.Token); break;
+                case "turn": f.History.ObserveCombatScope("|-1|2"); break;
+                case "round-trip": f.History.ObserveCombatScope("|-1|2"); f.History.ObserveCombatScope(scope, frame); break;
+                case "clear": f.History.Clear(); break;
+                case "twin": f.History.ObserveCombatScope(scope, frame.Replace("101", "901")); break;
+            }
+            delayedRead.SetResult(frame);
+            Assert.Contains("未采用", await stale);
+            Assert.False(f.History.Snapshot().Any(turn => turn.Text == "obsolete"), mode);
+            if (mode == "new-signal")
+                Assert.Equal(TeamIntent.TargetAnnounce, f.History.LatestFocusFire()!.type);
+            else
+                Assert.Null(f.History.LatestFocusFire());
+            Assert.Equal(0, f.Client.Sent);
+        }
+    }
+
     public static async Task TeamReplies_ExpireWhenTwinTakesSlot()
     {
         var f = new ReplyFixture();

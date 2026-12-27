@@ -25,6 +25,7 @@ internal sealed record PlanStepReceipt(string Action, string? Reason, string? Fi
 internal sealed partial class AgentLoop
 {
     private CoopTurnPlan.Round? _coopRound;
+    internal Func<string, Multiplayer.TeamIntent?>? TeamFocus { get; init; }
 
     /// <summary>How long a follow-up step waits for the previous card to resolve.</summary>
     internal static readonly TimeSpan PlanStepSettleBudget = TimeSpan.FromSeconds(8);
@@ -57,7 +58,7 @@ internal sealed partial class AgentLoop
         AgentTurnResult Receipt(string stop) => new()
         {
             AssistantText = first.AssistantText, Reasoning = first.Reasoning ?? steps.FirstOrDefault()?.Reason,
-            WaitingForGame = lastAction == null && stop is TurnPlanStopReasons.TargetGone or TurnPlanStopReasons.TurnChanged
+            WaitingForGame = lastAction == null && stop is TurnPlanStopReasons.TargetGone or TurnPlanStopReasons.TacticalChanged or TurnPlanStopReasons.TurnChanged
                 or TurnPlanStopReasons.ScreenChanged or TurnPlanStopReasons.Unsettled or TurnPlanStopReasons.PlayerInstruction,
             Acted = lastAction, ActResultJson = lastResult, StateFingerprint = lastFingerprint,
             ExecutedUnsettled = lastUnsettled, ToolRounds = first.ToolRounds, ReadToolRounds = first.ReadToolRounds,

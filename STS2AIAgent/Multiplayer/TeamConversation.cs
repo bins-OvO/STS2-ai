@@ -179,6 +179,17 @@ internal sealed class TeamConversation
         return null;
     }
 
+    // Read only. A dispatch check must not advance or rewind the conversation scope.
+    internal TeamIntent? FocusForFrame(string state)
+    {
+        lock (_gate)
+        {
+            if (_announcedEnemy is not { } enemy || _combatScope != CombatScopeFromStateJson(state)
+                || CoopTurnPlan.LiveEnemyId(state, enemy.Index) != enemy.Id) return null;
+            return LatestFocusFire();
+        }
+    }
+
     /// <summary>
     /// The newest signal that names an enemy this side is committed to, whichever of the two forms it
     /// arrived in. A later announcement on a different enemy supersedes an earlier one, so the answer

@@ -316,7 +316,7 @@ internal sealed partial class AgentLoop
         async Task<(string ResultJson, string? Error, AgentTurnResult? Plan)> RunActAsync(string argumentsJson)
         {
             // A companion may need to play setup before even the first hit. Both act channels enter here.
-            if (coordinatePlan && planStateJson != null && CoopTurnPlan.Create(planStateJson, argumentsJson, ref _coopRound) is { } coop)
+            if (coordinatePlan && planStateJson != null && CoopTurnPlan.Create(planStateJson, argumentsJson, ref _coopRound, TeamFocus) is { } coop)
             {
                 var result = await ContinuePlanAsync(Receipt(), argumentsJson, planStateJson, cancellationToken, checkState, reportPhase, coop);
                 return (result.ActResultJson ?? "{}", result.Error, result);

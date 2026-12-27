@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Text.Json;
 using STS2AIAgent.Server;
+using STS2AIAgent.Multiplayer;
 
 namespace STS2AIAgent.Agent;
 
@@ -8,7 +9,7 @@ namespace STS2AIAgent.Agent;
 /// One companion plan. Only the executor consumes steps. Fresh public observations can release a
 /// hold, never enqueue an action. No peer hand, draw order, chat prediction or damage multiplier.
 /// </summary>
-internal sealed class CoopTurnPlan(string baseline, CoopTurnPlan.Round round, TurnPlan plan)
+internal sealed class CoopTurnPlan(string baseline, CoopTurnPlan.Round round, TurnPlan plan, Func<string, TeamIntent?>? teamFocus = null)
 {
     // An agent can ask for another plan before the round changes. Never renew a speculative
     // wait or replay an unconfirmed cid in that case. The agent owns this memory, never a server.
@@ -39,7 +40,7 @@ internal sealed class CoopTurnPlan(string baseline, CoopTurnPlan.Round round, Tu
             : null;
     }
 
-    public static CoopTurnPlan? Create(string baseline, string argumentsJson, ref Round? current)
+    public static CoopTurnPlan? Create(string baseline, string argumentsJson, ref Round? current, Func<string, TeamIntent?>? teamFocus = null)
     {
         using var doc = JsonDocument.Parse(baseline);
         var root = doc.RootElement;
@@ -61,7 +62,7 @@ internal sealed class CoopTurnPlan(string baseline, CoopTurnPlan.Round round, Tu
                 plan = plan with { First = first with { CardCid = id } };
         }
         if (current?.Key != scope) current = new Round(scope);
-        return new CoopTurnPlan(baseline, current, plan);
+        return new CoopTurnPlan(baseline, current, plan, teamFocus);
     }
 
     public string? CheckFrame(string json)
@@ -88,6 +89,16 @@ internal sealed class CoopTurnPlan(string baseline, CoopTurnPlan.Round round, Tu
             stop = resolved.StopReason;
             if (stop == null && (resolved.TargetIndex != step.TargetIndex || !SameTarget(step, resolved, latest)))
                 stop = TurnPlanStopReasons.TargetGone;
+            if (stop == null && _redirect is { } expected && step.Action == "play_card")
+            {
+                // Recompute only the evidence. Never choose a different action inside the lease.
+                using var doc = JsonDocument.Parse(latest);
+                var combat = Field(doc.RootElement, "combat");
+                var card = Items(combat, "hand").FirstOrDefault(c => Cid(c) == step.CardCid);
+                if (expected.To != step.TargetIndex || expected != ChooseRedirect(combat, card, expected.From,
+                    teamFocus?.Invoke(latest), out _, out _))
+                    stop = TurnPlanStopReasons.TacticalChanged;
+            }
         }
         if (stop == null) return;
         DispatchStop = stop;
@@ -198,6 +209,7 @@ internal sealed class CoopTurnPlan(string baseline, CoopTurnPlan.Round round, Tu
     /// </summary>
     public bool PrepareOrWait(List<PlanStep> remaining, string json, StepResolution resolved)
     {
+        _redirect = null;
         var step = remaining[0];
         if (step.Action != "play_card" || resolved.TargetIndex is not { } target) return false;
         using var doc = JsonDocument.Parse(json);
@@ -205,49 +217,28 @@ internal sealed class CoopTurnPlan(string baseline, CoopTurnPlan.Round round, Tu
         var player = Field(combat, "player");
         var hand = Items(combat, "hand").ToArray();
         var card = hand.FirstOrDefault(c => Cid(c) == step.CardCid);
-        if (!BasicStrike(card) || Items(card, "mods").Any()) return false;
-
-        var cells = Items(card, "vs").Where(cell => Flag(cell, "kills") != null
-            && Number(cell, "after_block") >= 0 && Number(cell, "enemy") is { } i
-            && Items(card, "targets").Any(t => t.ValueKind == JsonValueKind.Number && t.TryGetInt32(out var n) && n == i))
-            .ToArray();
-        var original = cells.FirstOrDefault(cell => Number(cell, "enemy") == target);
-        if (Flag(original, "kills") != false) return false; // Unknown or already lethal.
-
-        var threat = Field(combat, "threat");
-        // Keep a planned kill together. Otherwise spend one Strike on a confirmed lethal, preferring
-        // the attacker with the most incoming damage. Only then consider a better Vulnerable target.
-        var committed = Items(threat, "kill_options").Any(option =>
-            Number(option, "enemy") == target && Flag(option, "killable") == true
-            && Items(option, "cids").Any(id => id.ValueKind == JsonValueKind.Number && id.TryGetUInt32(out var n) && n == step.CardCid));
-        if (!committed)
+        var choice = ChooseRedirect(combat, card, target, teamFocus?.Invoke(json), out var eligible, out var committed);
+        if (!eligible) return false;
+        if (choice is { Kind: RedirectKind.Lethal })
         {
-            var kill = cells.Where(cell => Flag(cell, "kills") == true)
-                .OrderByDescending(cell => Number(Items(threat, "per_enemy")
-                    .FirstOrDefault(e => Number(e, "i") == Number(cell, "enemy")), "incoming") ?? 0)
-                .FirstOrDefault();
-            if (Number(kill, "enemy") is { } lethal)
-            {
-                remaining[0] = step with { TargetIndex = lethal, Reason = "Finish a live target with one Strike." };
-                return false;
-            }
+            _redirect = choice;
+            remaining[0] = step with { TargetIndex = choice.To, Reason = "Finish a live target with one Strike." };
+            return false;
         }
 
-        bool Vulnerable(int i) => HasPower(Items(combat, "enemies").FirstOrDefault(e => Number(e, "i") == i), "VULNERABLE_POWER");
+        var threat = Field(combat, "threat");
         var active = Items(combat, "players").Any(p => Flag(p, "is_local") == false
             && Flag(p, "is_connected") == true && Flag(p, "is_alive") == true
             && Flag(p, "ready_to_end_turn") == false && Number(p, "energy") > 0);
-        var canWait = active && (!round.WaitUsed || _firstPoll != null) && !committed && !HasPower(player, "STRENGTH_POWER") && !Vulnerable(target)
+        var canWait = active && (!round.WaitUsed || _firstPoll != null) && !committed && !HasPower(player, "STRENGTH_POWER") && !Vulnerable(combat, target)
             && Flag(threat, "lethal") != true && Flag(combat, "end_turn_will_kill_player") != true;
 
         if (PromoteSetup(remaining, hand, player, target, canWait)) return false;
         if (committed) return false;
-        var focus = cells.Where(cell => Number(cell, "enemy") is { } i && Vulnerable(i)
-                && Number(cell, "after_block") > Number(original, "after_block"))
-            .OrderByDescending(cell => Number(cell, "after_block")).FirstOrDefault();
-        if (Number(focus, "enemy") is { } better)
+        if (choice != null)
         {
-            remaining[0] = step with { TargetIndex = better, Reason = "Focus the Vulnerable target for more damage." };
+            _redirect = choice;
+            remaining[0] = step with { TargetIndex = choice.To, Reason = "Focus the Vulnerable target for more damage." };
             return false;
         }
         if (!canWait || _polls >= MaxPolls) return false;
@@ -256,6 +247,52 @@ internal sealed class CoopTurnPlan(string baseline, CoopTurnPlan.Round round, Tu
         if (Stopwatch.GetElapsedTime(_firstPoll.Value).TotalMilliseconds >= MaxPolls * PollMs) return false;
         _polls++;
         return true;
+    }
+
+    private enum RedirectKind { Lethal, Vulnerable }
+    private sealed record Redirect(int From, long FromId, int To, long ToId, RedirectKind Kind);
+    private Redirect? _redirect;
+
+    private static bool Vulnerable(JsonElement combat, int index) =>
+        HasPower(Items(combat, "enemies").FirstOrDefault(e => Number(e, "i") == index), "VULNERABLE_POWER");
+
+    // Both planning and dispatch use the same settled previews and live human assignment.
+    private static Redirect? ChooseRedirect(JsonElement combat, JsonElement card, int target, TeamIntent? signal,
+        out bool eligible, out bool committed)
+    {
+        eligible = committed = false;
+        if (!BasicStrike(card) || Items(card, "mods").Any() || LiveEnemyId(combat, target) is not { } fromId)
+            return null;
+        var cells = Items(card, "vs").Where(cell => Flag(cell, "kills") != null
+            && Number(cell, "after_block") >= 0 && Number(cell, "enemy") is { } i
+            && Items(card, "targets").Any(t => t.ValueKind == JsonValueKind.Number && t.TryGetInt32(out var n) && n == i))
+            .ToArray();
+        var original = cells.FirstOrDefault(cell => Number(cell, "enemy") == target);
+        if (Flag(original, "kills") != false) return null;
+        eligible = true;
+        var threat = Field(combat, "threat");
+        committed = Items(threat, "kill_options").Any(option =>
+            Number(option, "enemy") == target && Flag(option, "killable") == true
+            && Items(option, "cids").Any(id => id.ValueKind == JsonValueKind.Number && id.TryGetUInt32(out var n) && n == Cid(card)));
+        if (committed) return null;
+        bool Allowed(int i) => signal?.type switch
+        {
+            TeamIntent.TargetAnnounce => signal.enemy_index == i,
+            TeamIntent.FocusFire => signal.enemy_index != i,
+            _ => true
+        };
+        var alternatives = cells.Where(cell => Number(cell, "enemy") is { } i && i != target && Allowed(i)).ToArray();
+        var kill = alternatives.Where(cell => Flag(cell, "kills") == true && Number(cell, "after_block") > 0)
+            .OrderByDescending(cell => Number(Items(threat, "per_enemy")
+                .FirstOrDefault(e => Number(e, "i") == Number(cell, "enemy")), "incoming") ?? 0)
+            .FirstOrDefault();
+        if (Number(kill, "enemy") is { } lethal && LiveEnemyId(combat, lethal) is { } killId)
+            return new Redirect(target, fromId, lethal, killId, RedirectKind.Lethal);
+        var focus = alternatives.Where(cell => Number(cell, "enemy") is { } i && Vulnerable(combat, i)
+                && Number(cell, "after_block") > Number(original, "after_block"))
+            .OrderByDescending(cell => Number(cell, "after_block")).FirstOrDefault();
+        return Number(focus, "enemy") is { } better && LiveEnemyId(combat, better) is { } focusId
+            ? new Redirect(target, fromId, better, focusId, RedirectKind.Vulnerable) : null;
     }
 
     private static bool PromoteSetup(List<PlanStep> remaining, JsonElement[] hand, JsonElement player, int target, bool canWait)

@@ -3,6 +3,7 @@ using System.Text.Json;
 using STS2AIAgent.Agent;
 using STS2AIAgent.Config;
 using STS2AIAgent.Llm;
+using STS2AIAgent.Multiplayer;
 
 namespace STS2AIAgent.Tests;
 
@@ -52,7 +53,7 @@ internal static partial class AgentLoopTests
     }
 
     private static async Task<AgentTurnResult> PlayCoop(FakeBridge bridge, string args, string scenario,
-        bool companion = true, bool replyJson = false, bool autopilot = false)
+        bool companion = true, bool replyJson = false, bool autopilot = false, Func<string, TeamIntent?>? focus = null)
     {
         var settings = AgentSettings.CreateDefault();
         settings.AutopilotEnabled = autopilot;
@@ -62,7 +63,7 @@ internal static partial class AgentLoopTests
         var dispatchMs = new List<double>();
         model.OnRequest = clock.Restart;
         bridge.OnDispatch = () => dispatchMs.Add(clock.Elapsed.TotalMilliseconds);
-        var loop = new AgentLoop(bridge, model, () => settings, teamContext: companion ? () => null : null);
+        var loop = new AgentLoop(bridge, model, () => settings, teamContext: companion ? () => null : null) { TeamFocus = focus };
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         var result = await loop.PlayOnceAsync(timeout.Token);
         Assert.Equal(1, model.Requests.Count, scenario);
@@ -153,6 +154,50 @@ internal static partial class AgentLoopTests
             await PlayCoop(bridge, Hit, label);
             Assert.Equal(target, bridge.ActLog.Single().Target);
             Assert.Equal(2, bridge.WaitCalls);
+        }
+    }
+
+    public static async Task Coop_RedirectEvidence()
+    {
+        var better = CoopFrame([11], ended: true, vulnerable: 1);
+        var lethal = CoopFrame([11], ended: true, kill: 1);
+        foreach (var (start, latest, scenario) in new[]
+        {
+            (better, better.Replace("VULNERABLE_POWER", "REMOVED"), "changed-power"),
+            (better, better.Replace("\"after_block\":9", "\"after_block\":4"), "changed-block"),
+            (better, better.Replace("101", "103"), "changed-original-id"),
+            (lethal, CoopFrame([11], ended: true), "changed-lethal"),
+            (lethal, lethal.Replace("\"kills\":true", "\"kills\":null"), "changed-unknown"),
+            (lethal, better, "changed-reason")
+        })
+        {
+            var bridge = PlanBridge();
+            bridge.CompactStateJson = start;
+            bridge.AtDispatchStateJson = latest;
+            var result = await PlayCoop(bridge, Hit, scenario);
+            Assert.Equal(TurnPlanStopReasons.TacticalChanged, result.PlanStopReason, scenario);
+            Assert.Equal(0, bridge.ActCalls, scenario);
+        }
+
+        foreach (var signal in new[] { TeamIntent.ForFocusFire(1), TeamIntent.ForTargetAnnounce(0) })
+        {
+            var team = new TeamConversation();
+            var scope = TeamConversation.CombatScopeFromStateJson(lethal);
+            team.Receive(team.Version, scope, "assignment", signal, lethal);
+            var early = PlanBridge();
+            early.CompactStateJson = lethal;
+            await PlayCoop(early, Hit, "priority-" + signal.type, focus: team.FocusForFrame);
+            Assert.Equal(0, early.ActLog.Single().Target);
+
+            var late = PlanBridge();
+            late.CompactStateJson = better;
+            late.AtDispatchStateJson = better + " ";
+            var result = await PlayCoop(late, Hit, "changed-" + signal.type,
+                focus: state => state == late.AtDispatchStateJson ? team.FocusForFrame(state) : null);
+            Assert.Equal(TurnPlanStopReasons.TacticalChanged, result.PlanStopReason);
+            Assert.Equal(0, late.ActCalls);
+            team.ObserveCombatScope("next");
+            Assert.Null(team.FocusForFrame(lethal));
         }
     }
 

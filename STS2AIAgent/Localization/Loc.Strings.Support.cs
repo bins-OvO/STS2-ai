@@ -86,8 +86,14 @@ internal static partial class Loc
         // Multiplayer/TeamConversation.cs (the pending-message line the host shows)
         map["消息已送达，等待队友回复（已等待 {0} 秒）"] =
             "Message delivered; waiting for the teammate's reply ({0}s so far).";
-        map["队友正在战斗，消息会在它这次行动结束后处理（已等待 {0} 秒）"] =
-            "The teammate is in combat; your message will be handled after this turn ({0}s so far).";
+        map["队友正在战斗，出牌优先（已等待 {0} 秒）"] =
+            "Your teammate is in combat. Playing takes priority ({0}s so far).";
+        map["上一条队伍消息仍在处理中。"] = "The previous team message is still being processed.";
+        map["局面已变，未采用这条消息。"] = "The situation changed. This message was not applied.";
+        map["收到，你负责 {0} 号。"] = "Got it, you're taking enemy {0}.";
+        map["收到，一起集火 {0} 号。"] = "Got it, let's focus on enemy {0} together.";
+        map["已记下药水分配。"] = "Potion assignment noted.";
+        map["已记下你的消息，优先出牌。"] = "Message noted. I'll prioritize playing.";
 
         // Agent/McpProcessLauncher.cs
         map["mcp_server 目录无效。需要包含 pyproject.toml 和 src/sts2_mcp/server.py。"] =

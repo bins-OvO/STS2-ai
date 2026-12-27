@@ -32,8 +32,6 @@ internal sealed partial class AgentRuntime
     private readonly SettingsStore _store = new();
     private readonly List<ChatTurn> _history = new();
     private readonly TeamConversation _teamConversation = new();
-    private readonly SemaphoreSlim _teamMessageGate = new(1, 1);
-    private volatile bool _teamMessagePending;
     private string? _teamStatus;
     private CancellationTokenSource _lifetime = new();
     private readonly AutoPlaySession _playSession = new();
@@ -292,17 +290,17 @@ internal sealed partial class AgentRuntime
     public string DualStatus => _dualStatus ?? Loc.T("尚未启动双开。");
     public DualLaunchOutcome DualLaunchOutcome => _dualLaunchOutcome;
     public bool DualLaunching => _dualLaunching;
-    public bool TeamMessagePending => _teamMessagePending;
+    public bool TeamMessagePending => _teamOutbox.Pending;
 
     /// <summary>
     /// What the co-op page says under the message box. While a message is pending this is computed
     /// from the wait and the teammate's own screen, so the elapsed seconds tick instead of freezing
     /// on the text that was true at send time. Otherwise it is the last outcome (replied, failed).
     /// </summary>
-    public string TeamStatus => _teamMessagePending
+    public string TeamStatus => _teamOutbox.StartedAtMs is { } started
         ? TeamMessageProgress.DescribeWaiting(
             _teammateInCombat,
-            TeamMessageProgress.ElapsedSeconds(Volatile.Read(ref _teamMessageStartedAtMs), Environment.TickCount64))
+            TeamMessageProgress.ElapsedSeconds(started, Environment.TickCount64))
         : _teamStatus ?? Loc.T("组队后，可以在这里和 AI 队友商量打法。");
     public IReadOnlyList<ChatTurn> TeamHistory => _teamConversation.Snapshot();
 
@@ -737,7 +735,7 @@ internal sealed partial class AgentRuntime
         var previousConnection = LocalDualInstanceLauncher.Connection;
         try
         {
-            if (_teamMessagePending || _teamControlPending)
+            if (TeamMessagePending || _teamControlPending)
             {
                 _dualStatus = Loc.T("请等待当前队伍消息完成，再重新组队。");
                 _dualLaunchOutcome = DualLaunchOutcome.Rejected;
@@ -959,6 +957,9 @@ internal sealed partial class AgentRuntime
             }, ApplyPlayResult, cancellationToken, delay: null, budgetGuard: budgetGuard,
             afterTurn: async token =>
             {
+                // The companion has no local overlay for proactive chatter. Do not make its
+                // next play wait for an invisible model reply.
+                if (InstanceRole.IsCompanion) { FlushSessionIfDirty(); return; }
                 await _turnGate.WaitAsync(token);
                 try { await TryProactiveChatAsync(moment, token); }
                 finally { ClearLiveThought(); FlushSessionIfDirty(); _turnGate.Release(); }

@@ -483,7 +483,7 @@ internal sealed partial class AgentOverlayHost
 
     private async Task SendQuickTeamCommandAsync(TeamQuickCommand command)
     {
-        if (AgentRuntime.Instance.TeamMessagePending) return;
+        if (command.Intent == null ? AgentRuntime.Instance.TeamMessagePending : AgentRuntime.Instance.TeamSignalPending) return;
         await AgentRuntime.Instance.SendTeamMessageAsync(command.Message, command.Intent, CancellationToken.None);
         try { await GameThread.InvokeAsync(RefreshDynamic); }
         catch (InvalidOperationException) { }
@@ -765,9 +765,11 @@ internal sealed partial class AgentOverlayHost
             var teamBusy = AgentRuntime.Instance.TeamMessagePending || AgentRuntime.Instance.DualLaunching || InstanceRole.IsCompanion;
             _teamSend.Disabled = teamBusy;
             _teamSend.Text = AgentRuntime.Instance.TeamMessagePending ? Loc.T("等待回复…") : Loc.T("发送");
-            foreach (var button in _teamQuickButtons)
+            var signalBusy = AgentRuntime.Instance.TeamSignalPending || AgentRuntime.Instance.DualLaunching || InstanceRole.IsCompanion;
+            for (var i = 0; i < _teamQuickButtons.Count; i++)
             {
-                button.Disabled = teamBusy;
+                _teamQuickButtons[i].Disabled = i < _teamQuickCommands.Count && _teamQuickCommands[i].Intent != null
+                    ? signalBusy : teamBusy;
             }
         }
 

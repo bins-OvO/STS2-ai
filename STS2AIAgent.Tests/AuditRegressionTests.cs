@@ -306,10 +306,12 @@ internal static class AuditRegressionTests
 
         var teamSource = AgentSourceFixture.Read("STS2AIAgent/Agent/AgentRuntime.Team.cs");
         var replyBody = AgentSourceFixture.MethodBody(teamSource, "ReplyToTeammateAsync");
-        var observePos = replyBody.IndexOf("_teamConversation.ObserveCombatScope(liveScope);", StringComparison.Ordinal);
-        var addPos = replyBody.IndexOf("_teamConversation.Add(\"user\", text, intent);", StringComparison.Ordinal);
-        Assert.True(observePos > 0 && addPos > observePos, "ReplyToTeammateAsync must refresh live combat scope before recording the teammate message.");
-        Assert.Contains("checkState: ObserveSessionState", replyBody);
+        Assert.Contains("_teamReplies.ReplyAsync", replyBody);
+        Assert.False(replyBody.Contains("ObserveSessionState", StringComparison.Ordinal));
+        var coordinator = AgentSourceFixture.Read("STS2AIAgent/Agent/TeamReplyCoordinator.cs");
+        var observePos = coordinator.IndexOf("TeamConversation.CombatScopeFromStateJson(state)", StringComparison.Ordinal);
+        var addPos = coordinator.IndexOf("conversation.Receive(version, scope, text, intent)", StringComparison.Ordinal);
+        Assert.True(observePos > 0 && addPos > observePos, "A fresh combat scope must precede the atomic input and history snapshot.");
 
         var sessionSource = AgentSourceFixture.Read("STS2AIAgent/Agent/AgentRuntime.Session.cs");
         var obsStateBody = AgentSourceFixture.MethodBody(sessionSource, "ObserveSessionState");

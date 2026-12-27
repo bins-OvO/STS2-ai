@@ -124,7 +124,7 @@ internal sealed partial class AgentLoop
 
         if (options.AttachState)
         {
-            var state = await _bridge.GetCompactStateJsonAsync(cancellationToken);
+            var state = options.TeamSnapshot ?? await _bridge.GetCompactStateJsonAsync(cancellationToken);
             checkState?.Invoke(state);
             messages.Add(LlmMessage.User("Current compact game state:\n" + state, part: ContextPart.State));
         }
@@ -150,7 +150,7 @@ internal sealed partial class AgentLoop
             !options.ReadOnly &&
             PlayIntent.Detect(userText);
         AppendJsonActFallbackIfNeeded(messages, resolved, allowAct);
-        var tools = allowAct ? AgentTools.Play : AgentTools.ReadOnly;
+        var tools = options.TeammateConversation ? Array.Empty<LlmTool>() : allowAct ? AgentTools.Play : AgentTools.ReadOnly;
         return await CompleteWithToolsAsync(
             resolved,
             messages,
@@ -160,7 +160,8 @@ internal sealed partial class AgentLoop
             cancellationToken,
             checkState,
             initialUsage: visionNote.Usage,
-            initialRequests: visionNote.RequestsSpent);
+            initialRequests: visionNote.RequestsSpent,
+            onFirstPrimaryRequest: options.BeginTeamRequest);
     }
 
     public async Task<AgentTurnResult> PlayOnceAsync(CancellationToken cancellationToken, Action<string>? checkState = null, Action<string>? reportPhase = null, Action<double?>? observeDecider = null)
@@ -450,6 +451,8 @@ internal sealed partial class AgentLoop
 
                 lastText = completion.Content;
                 lastReasoning = completion.Reasoning ?? lastReasoning;
+                if (tools.Count == 0 && completion.ToolCalls.Count != 0)
+                    return Receipt("Unexpected tool call in a text-only reply.");
                 if (completion.ToolCalls.Count == 0)
                 {
                     var mayAct = allowAct && acted == null;

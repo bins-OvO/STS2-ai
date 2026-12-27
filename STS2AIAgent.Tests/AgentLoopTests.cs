@@ -1682,8 +1682,8 @@ internal static partial class AgentLoopTests
         Assert.Equal(result.RequestsSpent, guard.RequestCount);
 
         var source = AgentSourceFixture.ReadAgentRuntime();
-        var reply = AgentSourceFixture.MethodBody(source, "ReplyToTeammateAsync");
-        var replyAccount = reply.IndexOf("AccountTurn(result, recordBudget: true)", StringComparison.Ordinal);
+        var reply = AgentSourceFixture.Read("STS2AIAgent/Agent/TeamReplyCoordinator.cs");
+        var replyAccount = reply.IndexOf("account(new AgentTurnResult { Usage = result.Usage })", StringComparison.Ordinal);
         var replyError = reply.IndexOf("if (result.Error != null)", StringComparison.Ordinal);
         Assert.True(
             replyAccount >= 0 && replyError >= 0 && replyAccount < replyError,

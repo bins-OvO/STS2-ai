@@ -12,7 +12,42 @@ internal sealed class TeamConversation
     private bool _scopeObserved;
     private string? _combatScope;
 
-    private readonly record struct Turn(string Role, string Text, TeamIntent? Intent, string? CombatScope);
+    private long _version;
+    private long _scopeEpoch;
+    private readonly record struct Turn(string Role, string Text, TeamIntent? Intent, long Epoch);
+    internal sealed record Incoming(long Version, IReadOnlyList<ChatTurn> History);
+    internal long Version { get { lock (_gate) return _version; } }
+
+    // Snapshot, input and scope form one transaction. A delayed game read must not restore
+    // a superseded turn, and a reply must not outlive a clear, a signal or a turn change.
+    internal Incoming? Receive(long expected, string? liveScope, string text, TeamIntent? intent)
+    {
+        lock (_gate)
+        {
+            if (expected != _version) return null;
+            ObserveCombatScope(liveScope);
+            if (IsTarget(intent) && _combatScope == null) return null;
+            var history = _turns.Where(Current).Select(t => new ChatTurn { Role = t.Role, Text = t.Text }).ToArray();
+            Add("user", text, intent);
+            return new Incoming(_version, history);
+        }
+    }
+
+    internal bool Complete(long expected, string reply)
+    {
+        lock (_gate)
+        {
+            if (expected != _version) return false;
+            Add("assistant", reply);
+            return true;
+        }
+    }
+
+    private static bool IsTarget(TeamIntent? intent) =>
+        intent?.type is TeamIntent.FocusFire or TeamIntent.TargetAnnounce;
+
+    private bool Current(Turn turn) => !IsTarget(turn.Intent) || !_scopeObserved
+        || (_combatScope != null && turn.Epoch == _scopeEpoch);
 
     public IReadOnlyList<ChatTurn> Snapshot()
     {
@@ -27,8 +62,12 @@ internal sealed class TeamConversation
     {
         lock (_gate)
         {
+            var scope = string.IsNullOrWhiteSpace(combatScope) ? null : combatScope.Trim();
+            if (_scopeObserved && scope == _combatScope) return;
             _scopeObserved = true;
-            _combatScope = string.IsNullOrWhiteSpace(combatScope) ? null : combatScope.Trim();
+            _combatScope = scope;
+            _scopeEpoch++;
+            _version++;
         }
     }
 
@@ -80,7 +119,8 @@ internal sealed class TeamConversation
             throw new ArgumentException(Loc.T("队伍消息需要包含 1–{0} 个字符。", MaxMessageLength));
         lock (_gate)
         {
-            _turns.Add(new Turn(role, text, intent, _combatScope));
+            _turns.Add(new Turn(role, text, intent, _scopeEpoch));
+            _version++;
             if (_turns.Count > 12) _turns.RemoveRange(0, _turns.Count - 12);
         }
     }
@@ -115,7 +155,7 @@ internal sealed class TeamConversation
         {
             for (var index = _turns.Count - 1; index >= 0; index--)
             {
-                if (_turns[index].Intent is { } intent && string.Equals(intent.type, type, StringComparison.Ordinal))
+                if (Current(_turns[index]) && _turns[index].Intent is { } intent && string.Equals(intent.type, type, StringComparison.Ordinal))
                 {
                     return intent;
                 }
@@ -146,7 +186,7 @@ internal sealed class TeamConversation
                     (string.Equals(intent.type, TeamIntent.FocusFire, StringComparison.Ordinal) ||
                      string.Equals(intent.type, TeamIntent.TargetAnnounce, StringComparison.Ordinal)))
                 {
-                    if (_scopeObserved && !string.Equals(turn.CombatScope, _combatScope, StringComparison.Ordinal))
+                    if (!Current(turn))
                     {
                         continue;
                     }
@@ -165,8 +205,13 @@ internal sealed class TeamConversation
     /// </summary>
     public string? BuildTeamContext()
     {
-        var context = BuildDecisionContext();
-        var instruction = FocusFireInstruction();
+        string? context;
+        string? instruction;
+        lock (_gate)
+        {
+            context = BuildDecisionContext();
+            instruction = FocusFireInstruction();
+        }
         if (context == null)
         {
             return instruction;
@@ -206,12 +251,19 @@ internal sealed class TeamConversation
 
     public void Clear()
     {
-        lock (_gate) _turns.Clear();
+        lock (_gate)
+        {
+            _turns.Clear();
+            _scopeObserved = false;
+            _combatScope = null;
+            _scopeEpoch++;
+            _version++;
+        }
     }
 
     private IReadOnlyList<Turn> SnapshotWithIntents()
     {
-        lock (_gate) return _turns.ToArray();
+        lock (_gate) return _turns.Where(Current).ToArray();
     }
 }
 
@@ -262,7 +314,7 @@ internal static class TeamMessageProgress
     {
         var seconds = elapsedSeconds < 0 ? 0 : elapsedSeconds > MaxSeconds ? MaxSeconds : elapsedSeconds;
         return teammateInCombat
-            ? Loc.T("队友正在战斗，消息会在它这次行动结束后处理（已等待 {0} 秒）", seconds)
+            ? Loc.T("队友正在战斗，出牌优先（已等待 {0} 秒）", seconds)
             : Loc.T("消息已送达，等待队友回复（已等待 {0} 秒）", seconds);
     }
 }

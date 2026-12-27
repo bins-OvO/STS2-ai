@@ -47,6 +47,10 @@ internal static class ExperienceTestCatalog
         yield return ("Experience.PromptDiet.EachRuleAlone", () => Task.Run(PromptStateDietTests.EachRuleDoesItsOneThing));
         yield return ("Experience.PromptDiet.CoopAndOutOfCombat", () => Task.Run(PromptStateDietTests.MultiplayerAndOutOfCombatKeepTheirData));
         yield return ("Experience.PromptDiet.BadInput", () => Task.Run(PromptStateDietTests.BadInputPassesThrough));
+        yield return ("Experience.TeamReplies.PlayWhileReplyPending", AgentLoopTests.TeamReplies_PlayWhileReplyPending);
+        yield return ("Experience.TeamReplies.SignalsAndEpochs", AgentLoopTests.TeamReplies_SignalsAndEpochs);
+        yield return ("Experience.TeamReplies.BudgetAndPriority", AgentLoopTests.TeamReplies_BudgetAndPriority);
+        yield return ("Experience.TeamReplies.Interruptions", AgentLoopTests.TeamReplies_Interruptions);
         yield return ("Experience.Coop.SetupBeforeStrike", AgentLoopTests.Coop_SetupBeforeStrike);
         yield return ("Experience.Coop.HumanBuffAndIndependentBlock", AgentLoopTests.Coop_HumanBuffAndIndependentBlock);
         yield return ("Experience.Coop.HoldBoundAndEarlyRelease", AgentLoopTests.Coop_HoldBoundAndEarlyRelease);
@@ -114,6 +118,7 @@ internal static class ExperienceTestCatalog
 
         // Co-op message progress: the pending line shows the wait and, when known, the teammate's
         // own combat state instead of freezing on the text that was true at send time.
+        yield return ("Experience.Coop.SignalPriority", () => Task.Run(TeamMessageProgressTests.ASignalCanPassPendingChatAndItsCaptionWins));
         yield return ("Experience.Coop.MessageElapsed", () => Task.Run(TeamMessageProgressTests.ElapsedSecondsAreWholeClampedAndClockSafe));
         yield return ("Experience.Coop.MessageWaitingLine", () => Task.Run(TeamMessageProgressTests.WaitingLineNamesTheWaitAndTheCombatReason));
         yield return ("Experience.Coop.MessageClockSafety", () => Task.Run(TeamMessageProgressTests.WaitingLineStaysSaneForImpossibleElapsedValues));

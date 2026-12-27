@@ -176,7 +176,7 @@ one action runs at a time.
 - `STS2AIAgent/Agent/AgentLoop.RoleProbes.cs` — the footer "test connection": `TestConnectionAsync`, `TestConfiguredRolesAsync` (one ping per configured role → role test records), `CopyForRole`. Not part of a play turn.
 
 ### Files — AgentRuntime (singleton; one partial per concern)
-- `STS2AIAgent/Agent/AgentRuntime.cs` — `_gate` (state lock), `_turnGate` (semaphore: turn, chat, step and teammate reply are mutually exclusive), `StartAutoPlay`/`StopAutoPlay`, `AutoPlayLoopAsync` (the turn body), `TryCompanionImmediateAsync` (companion follows the host's map vote, confirms FTUE modals), dual-launch core, `ClassifyStop`.
+- `STS2AIAgent/Agent/AgentRuntime.cs` — `_gate` (state lock), `_turnGate` (semaphore: turn, local chat and step are mutually exclusive), `StartAutoPlay`/`StopAutoPlay`, `AutoPlayLoopAsync` (the turn body), `TryCompanionImmediateAsync` (companion follows the host's map vote, confirms FTUE modals), dual-launch core, `ClassifyStop`.
 - `STS2AIAgent/Agent/AgentRuntime.Chat.cs` — idle chat turns, including budget accounting and graceful non-combat-only yields when combat begins before dispatch.
 - `STS2AIAgent/Agent/AgentRuntime.PlayControl.cs` — `PauseForModeSwitchAsync` (bounded 30 s pause confirmation).
 - `STS2AIAgent/Agent/AutopilotPolicy.cs` — pure forced-move rules (W2): FTUE/confirm-only modal (reuses `CompanionPlayPolicy.DecideBlockingModal`), game over continue, combat with nothing playable/usable → `end_turn` (never when `end_turn_will_kill_player`), single map path, reward collect-all / gold-relic claim, single event/rest/capstone/chest option, last non-admin action standing. Never a trade-off (cards, shop, potions, multi-option, lobby, a dialog with cancel).
@@ -199,6 +199,7 @@ one action runs at a time.
 - `STS2AIAgent/Agent/AgentRuntime.PlayInstructions.cs` — messages sent during solo auto-play become bounded, one-shot, run-scoped guidance for the next decision.
 - `STS2AIAgent/Agent/LiveThoughtBuffer.cs` — the reasoning a model is still producing, streamed so the conversation can show it before the turn completes. Display-only (never persisted, never replayed); the player's "show reasoning" switch gates storage, and `Reset` is what stops a completed turn from drawing a second thought bubble.
 - `STS2AIAgent/Agent/AgentRuntime.Jev.cs` — `StrategyStore`, `StrategyPlanner` wiring, `BuildJevDecider` (re-resolved from live settings every turn), `TestJevConnectionAsync`.
+- `STS2AIAgent/Agent/TeamReplyCoordinator.cs` — typed signals are acknowledged locally. Optional text replies can spend at most one request. A nonblocking budget check at dispatch leaves gameplay free during provider I/O.
 - `STS2AIAgent/Agent/AgentRuntime.Team.cs` — AI teammate chat and status (`SendTeamMessageAsync`, `ReplyToTeammateAsync`, live status throttle).
 - `STS2AIAgent/Agent/AgentRuntime.ModelTest.cs` — `TestModelAsync`, `ModelTestFor`, `IsModelVerified` (fingerprint match); compiled directly in the offline runtime harness.
 - `STS2AIAgent/Agent/AgentRuntime.CompanionSettings.cs` — authenticated play/Jev settings pause/apply/resume and companion start/pause control; compiled directly in the offline runtime harness. Explicit pause intent wins over settings auto-resume.
@@ -466,6 +467,7 @@ but hasn't settled; the agent treats a run of these as a stall (`NoProgressPolic
 - `STS2AIAgent/Multiplayer/CompanionJevSnapshot.cs` — the companion's non-secret Jev readings shown on the host.
 - `STS2AIAgent/Multiplayer/CompanionPlayPolicy.cs` — the companion's immediate decisions (follow the host's map vote, confirm FTUE modals, or wait).
 - `STS2AIAgent/Multiplayer/CompanionActPolicy.cs` — which actions the companion may take by itself.
+- `STS2AIAgent/Multiplayer/TeamOutbox.cs` — one tactical send can pass a pending ordinary chat. Only the latest send may publish a host caption.
 - `STS2AIAgent/Multiplayer/TeamConversation.cs` / `STS2AIAgent/Multiplayer/TeamIntent.cs` / `STS2AIAgent/Multiplayer/TeamQuickCommands.cs` — host ↔ teammate chat, structured intent parsing, and one-click tactical command presets targeting the first standing hittable enemy.
 - `STS2AIAgent/Multiplayer/TeamReplyCaption.cs` — bounds a confirmed teammate reply to one temporary, connection-scoped HUD caption; no model or game action.
 - `STS2AIAgent/Multiplayer/TeammateStatus.cs` — the teammate's live status shown on the host.

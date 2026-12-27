@@ -12,6 +12,32 @@ namespace STS2AIAgent.Tests;
 /// </remarks>
 internal static class TeamMessageProgressTests
 {
+    public static void ASignalCanPassPendingChatAndItsCaptionWins()
+    {
+        foreach (var newerFirst in new[] { false, true })
+        {
+            var queue = new TeamOutbox();
+            var seen = new List<string>();
+            var chat = queue.Begin(false, 100)!;
+            Assert.True(queue.Pending);
+            Assert.False(queue.SignalPending);
+            Assert.Null(queue.Begin(false, 101));
+            var signal = queue.Begin(true, 100)!; // same clock tick, distinct identity
+            Assert.True(queue.SignalPending);
+            Assert.Null(queue.Begin(true, 102));
+            void FinishChat() => queue.Finish(chat, () => seen.Add("chat"));
+            void FinishSignal() => queue.Finish(signal, () => seen.Add("signal"));
+            if (newerFirst) FinishSignal(); else FinishChat();
+            Assert.True(queue.Pending);
+            if (newerFirst) FinishChat(); else FinishSignal();
+            FinishSignal();
+            Assert.False(queue.Pending);
+            Assert.Equal("signal", seen.Single());
+            Assert.Null(queue.StartedAtMs);
+            Assert.NotNull(queue.Begin(false, 103));
+        }
+    }
+
     public static void ElapsedSecondsAreWholeClampedAndClockSafe()
     {
         Assert.Equal(0, TeamMessageProgress.ElapsedSeconds(0, 5_000));       // nothing pending

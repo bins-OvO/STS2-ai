@@ -158,7 +158,9 @@ internal static class TeamIntentTests
         conversation.ObserveCombatScope(turn2);
         Assert.Null(conversation.LatestFocusFire());
         Assert.Null(conversation.FocusFireInstruction());
-        Assert.Contains("kill left", conversation.BuildTeamContext()!);
+        Assert.Contains("kill left", conversation.Snapshot().Single().Text);
+        Assert.Null(conversation.LatestIntent(TeamIntent.FocusFire));
+        Assert.Null(conversation.BuildTeamContext());
 
         // A fresh target_announce on turn 2 expires upon leaving combat.
         conversation.Add("user", "hit right", TeamIntent.Parse(Body("""{"intent":{"type":"target_announce","enemy_index":1}}""")));

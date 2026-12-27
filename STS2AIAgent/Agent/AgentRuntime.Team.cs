@@ -1,8 +1,7 @@
 using STS2AIAgent.Config;
-using STS2AIAgent.Game;
+using STS2AIAgent.Llm;
 using STS2AIAgent.Localization;
 using STS2AIAgent.Multiplayer;
-using STS2AIAgent.Server;
 
 namespace STS2AIAgent.Agent;
 
@@ -16,12 +15,8 @@ namespace STS2AIAgent.Agent;
 /// </remarks>
 internal sealed partial class AgentRuntime
 {
-    /// <summary>
-    /// When the pending message was handed to the teammate, in <see cref="Environment.TickCount64"/>
-    /// milliseconds; 0 when nothing is pending. Read by <see cref="TeamStatus"/> through
-    /// <see cref="Volatile"/> so the overlay tick never catches a half-written timestamp.
-    /// </summary>
-    private long _teamMessageStartedAtMs;
+    private readonly TeamOutbox _teamOutbox = new();
+    public bool TeamSignalPending => _teamOutbox.SignalPending;
     private TeamReplyCaption? _teamReplyCaption;
 
     // Only inspect the current companion if there is something fresh to show. No network, history
@@ -113,11 +108,10 @@ internal sealed partial class AgentRuntime
 
     public async Task SendTeamMessageAsync(string text, TeamIntent? intent, CancellationToken cancellationToken)
     {
-        if (!await _teamMessageGate.WaitAsync(0, cancellationToken)) return;
-        // Stamp before flipping the flag the status line reads: a pending message never renders
-        // with a stale/zero start.
-        Volatile.Write(ref _teamMessageStartedAtMs, Environment.TickCount64);
-        _teamMessagePending = true;
+        cancellationToken.ThrowIfCancellationRequested();
+        var ticket = _teamOutbox.Begin(intent != null, Environment.TickCount64);
+        if (ticket == null) return;
+        Action? publish = null;
         try
         {
             if (_dualLaunching) throw new InvalidOperationException(Loc.T("正在组队，请等待连接完成后发送消息。"));
@@ -128,95 +122,59 @@ internal sealed partial class AgentRuntime
             // teammate's combat flag; the text that used to be frozen here would stop the seconds.
             RaiseChanged();
             var reply = await connection.SendMessageAsync(text, intent, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!ReferenceEquals(connection, LocalDualInstanceLauncher.Connection)) return;
+            if (string.IsNullOrWhiteSpace(reply))
+                throw new InvalidOperationException(Loc.T("队友没有返回文本。"));
             if (reply.Length > TeamConversation.MaxMessageLength) reply = reply[..TeamConversation.MaxMessageLength];
-            _teamConversation.Add("assistant", reply);
-            Volatile.Write(ref _teamReplyCaption, TeamReplyCaption.Publish(
-                Volatile.Read(ref _teamReplyCaption), connection, reply, Environment.TickCount64));
-            _teamStatus = Loc.T("队友已回复。你的建议会作为后续决策的参考。");
+            publish = () =>
+            {
+                _teamConversation.Add("assistant", reply);
+                Volatile.Write(ref _teamReplyCaption, TeamReplyCaption.Publish(
+                    Volatile.Read(ref _teamReplyCaption), connection, reply, Environment.TickCount64));
+                _teamStatus = Loc.T("队友已回复。你的建议会作为后续决策的参考。");
+            };
         }
         catch (Exception ex)
         {
-            _teamStatus = Loc.T("队伍消息未确认完成：{0}", ex.Message);
+            publish = () => _teamStatus = Loc.T("队伍消息未确认完成：{0}", ex.Message);
         }
         finally
         {
-            _teamMessagePending = false;
-            Volatile.Write(ref _teamMessageStartedAtMs, 0);
-            _teamMessageGate.Release();
+            _teamOutbox.Finish(ticket, publish);
             RaiseChanged();
         }
     }
+
+    private readonly TeamReplyCoordinator _teamReplies = new();
 
     public async Task<string> ReplyToTeammateAsync(string text, TeamIntent? intent, CancellationToken cancellationToken)
     {
         if (!InstanceRole.IsCompanion) throw new InvalidOperationException("Only a companion can receive team messages.");
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Token);
         deadline.CancelAfter(TimeSpan.FromMinutes(3));
-        cancellationToken = deadline.Token;
-        // Share the turn gate with gameplay, but do not require autoplay to be
-        // stopped: this request only reads state and adds conversational context.
-        string? budgetBlocked;
-        lock (_gate)
+        SessionBudgetGuard budget;
+        AgentSettings settings;
+        lock (_gate) { budget = _budgetGuard; settings = _settings; }
+
+        bool Account(AgentTurnResult cost)
         {
-            budgetBlocked = _budgetGuard.CheckBudget();
+            lock (_gate)
+            {
+                // A reply arriving after a stats reset belongs to the previous session.
+                if (!ReferenceEquals(_budgetGuard, budget)) return false;
+                if (cost.RequestsSpent > 0 && (budget.MaxTokens != null || budget.CheckBudget(extraRequests: 1) != null))
+                    return false;
+                AccountTurn(cost, recordBudget: true);
+                return true;
+            }
         }
 
-        if (budgetBlocked != null)
-        {
-            throw new InvalidOperationException(budgetBlocked);
-        }
-
-        await _turnGate.WaitAsync(cancellationToken);
         try
         {
-            try
-            {
-                var liveScope = await GameThread.InvokeAsync(() =>
-                {
-                    var state = GameStateService.BuildStatePayload();
-                    var activeCombat = (state.in_combat || string.Equals(state.screen, "COMBAT", StringComparison.OrdinalIgnoreCase))
-                        && !string.Equals(state.screen, RunSummary.GameOverScreen, StringComparison.OrdinalIgnoreCase);
-                    return activeCombat ? $"{state.run_id ?? ""}|{state.run?.floor ?? -1}|{state.turn ?? -1}" : null;
-                }, TimeSpan.FromSeconds(5), cancellationToken);
-                _teamConversation.ObserveCombatScope(liveScope);
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                // Best-effort refresh: keep prior scope if the game thread is unavailable.
-            }
-
-            var previous = _teamConversation.Snapshot();
-            _teamConversation.Add("user", text, intent);
-            var result = await _loop.ChatAsync(text, previous, new ChatOptions
-            {
-                TeammateConversation = true,
-                AttachState = true
-            }, cancellationToken, checkState: ObserveSessionState);
-            AccountTurn(result, recordBudget: true);
-            if (result.Error != null)
-            {
-                RaiseChanged();
-                throw new InvalidOperationException(result.Error);
-            }
-            if (string.IsNullOrWhiteSpace(result.AssistantText))
-            {
-                RaiseChanged();
-                throw new InvalidOperationException(Loc.T("队友未返回文本回复；建议已记录供后续决策参考。"));
-            }
-            var reply = result.AssistantText;
-            if (reply.Length > TeamConversation.MaxMessageLength) reply = reply[..TeamConversation.MaxMessageLength];
-            _teamConversation.Add("assistant", reply);
-            RaiseChanged();
-            return reply;
+            return await _teamReplies.ReplyAsync(text, intent, _teamConversation, new GameBridge(),
+                new DefaultLlmClientFactory(), settings, _turnGate, budget, Account, deadline.Token);
         }
-        catch (AgentTurnCanceledException ex)
-        {
-            RecordTurnReceipt(ex.Receipt, recordBudget: true);
-            throw;
-        }
-        finally
-        {
-            _turnGate.Release();
-        }
+        finally { RaiseChanged(); }
     }
 }

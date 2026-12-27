@@ -355,12 +355,16 @@ internal static partial class AgentTurnIntegrityTests
     public static void RuntimeConsumersPreserveInterruptedReceipts()
     {
         var runtime = AgentSourceFixture.ReadAgentRuntime();
-        foreach (var method in new[] { "SendChatCoreAsync", "StepOnceCoreAsync", "ReplyToTeammateAsync", "TryProactiveChatAsync" })
+        foreach (var method in new[] { "SendChatCoreAsync", "StepOnceCoreAsync", "TryProactiveChatAsync" })
         {
             var body = AgentSourceFixture.MethodBody(runtime, method);
             Assert.Contains("catch (AgentTurnCanceledException ex)", body);
             Assert.Contains("RecordTurnReceipt(ex.Receipt, recordBudget: true)", body);
         }
+        var team = AgentSourceFixture.Read("STS2AIAgent/Agent/TeamReplyCoordinator.cs");
+        Assert.Contains("catch (AgentTurnCanceledException ex)", team);
+        Assert.Contains("account(new AgentTurnResult { Usage = ex.Receipt.Usage })", team);
+        Assert.False(team.Contains("RecordTurnReceipt", StringComparison.Ordinal));
         var autoplay = AgentSourceFixture.MethodBody(runtime, "AutoPlayLoopAsync");
         Assert.Contains("reportInterrupted: result => RecordTurnReceipt(result)", autoplay);
         Assert.False(autoplay.Contains("reportInterrupted: result => ApplyPlayResult", StringComparison.Ordinal));
@@ -437,11 +441,16 @@ internal static partial class AgentTurnIntegrityTests
         var runtime = AgentSourceFixture.ReadAgentRuntime();
         var autoplay = AgentSourceFixture.MethodBody(runtime, "AutoPlayLoopAsync");
         Assert.Contains("turnGate: _turnGate", autoplay);
+        var reply = AgentSourceFixture.MethodBody(runtime, "ReplyToTeammateAsync");
+        Assert.Contains("_teamReplies.ReplyAsync", reply);
+        Assert.Contains("AccountTurn(cost, recordBudget: true)", reply);
+        Assert.Contains("ReferenceEquals(_budgetGuard, budget)", reply);
+        Assert.False(reply.Contains("_turnGate.Wait", StringComparison.Ordinal));
+        Assert.Contains("if (InstanceRole.IsCompanion) { FlushSessionIfDirty(); return; }", autoplay);
         foreach (var (method, marker) in new[]
         {
             ("SendChatCoreAsync", "RecordTurnReceipt(result, recordBudget: true)"),
-            ("StepOnceCoreAsync", "_budgetGuard.Observe(result)"),
-            ("ReplyToTeammateAsync", "AccountTurn(result, recordBudget: true)")
+            ("StepOnceCoreAsync", "_budgetGuard.Observe(result)")
         })
         {
             var body = AgentSourceFixture.MethodBody(runtime, method);

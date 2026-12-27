@@ -244,6 +244,8 @@ internal sealed class ChatOptions
 {
     // Team conversation must stay read-only even when its text asks to play.
     public bool TeammateConversation { get; init; }
+    internal string? TeamSnapshot { get; init; }
+    internal Action? BeginTeamRequest { get; init; }
     public bool AttachState { get; init; } = true;
 
     public bool AttachScreenshot { get; init; }

@@ -1,0 +1,212 @@
+using System.Diagnostics;
+using STS2AIAgent.Agent;
+using STS2AIAgent.Config;
+using STS2AIAgent.Llm;
+using STS2AIAgent.Multiplayer;
+
+namespace STS2AIAgent.Tests;
+
+internal static partial class AgentLoopTests
+{
+    // Same dispatch/retry callbacks as OpenAiCompatibleClient, without HTTP or a real clock.
+    private sealed class PendingReply : ILlmClientFactory, ILlmClient, IDispatchNotifyingLlmClient
+    {
+        internal readonly TaskCompletionSource Entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal readonly TaskCompletionSource<string> Finish = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal bool Retry;
+        internal Action? BeforeSend;
+        internal int Sent;
+        internal LlmRequest? Last;
+        public ILlmClient Create(LlmEndpoint endpoint, TimeSpan? requestTimeout = null) => this;
+        public Task<string> PingAsync(string model, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public Task<bool> ProbeToolCallingAsync(string model, LlmTool tool, string prompt, CancellationToken cancellationToken)
+            => throw new NotSupportedException();
+        public async Task<LlmCompletion> CompleteAsync(LlmRequest request, CancellationToken cancellationToken)
+        {
+            Last = request;
+            BeforeSend?.Invoke();
+            request.OnDispatch!.Invoke();
+            Sent++;
+            Entered.TrySetResult();
+            if (Retry)
+            {
+                request.BeforeRetry!.Invoke();
+                request.OnDispatch.Invoke();
+                Sent++;
+            }
+            return new LlmCompletion
+            {
+                Content = await Finish.Task.WaitAsync(cancellationToken),
+                Usage = new LlmUsage { TotalTokens = 17 }
+            };
+        }
+    }
+
+    private sealed class ReplyFixture
+    {
+        internal readonly TeamConversation History = new();
+        internal readonly SemaphoreSlim Gate = new(1, 1);
+        internal readonly TeamReplyCoordinator Coordinator = new();
+        internal readonly FakeBridge Bridge = new() { CompactStateJson = CoopFrame([11], ended: true) };
+        internal SessionBudgetGuard Budget = new(maxRequests: 10);
+        internal PendingReply Client = new();
+        internal Task<string> Send(string message, TeamIntent? intent = null, CancellationToken token = default)
+        {
+            var session = Budget;
+            return Coordinator.ReplyAsync(message, intent, History, Bridge, Client, AgentSettings.CreateDefault(),
+                Gate, session, receipt =>
+                {
+                    if (session != Budget) return false;
+                    if (receipt.RequestsSpent > 0) Assert.Equal(0, Gate.CurrentCount, "Dispatch must be charged under the gate.");
+                    session.Observe(receipt);
+                    return true;
+                }, token);
+        }
+    }
+
+    public static async Task TeamReplies_PlayWhileReplyPending()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var f = new ReplyFixture { Budget = new SessionBudgetGuard(maxRequests: 2) };
+        var reply = f.Send("Any ideas?", token: deadline.Token);
+        await f.Client.Entered.Task.WaitAsync(deadline.Token);
+        Assert.Equal(1, f.Gate.CurrentCount);
+        Assert.Equal(1, f.Budget.RequestCount);
+        Assert.Equal(1, f.Bridge.StateReads);
+        Assert.Equal(0, f.Client.Last!.Tools?.Count ?? 0);
+        Assert.Null(f.Client.Last.OnReasoningDelta);
+        Assert.Equal(1, f.History.Snapshot().Count);
+        var model = PlanModel(Hit);
+        var settings = AgentSettings.CreateDefault();
+        settings.SpectatorHighlightMs = 0;
+        settings.AutopilotEnabled = false;
+        var loop = new AgentLoop(f.Bridge, model, () => settings, teamContext: f.History.BuildTeamContext, budgetGuard: () => f.Budget);
+        var watch = Stopwatch.StartNew();
+        var actMs = -1.0;
+        f.Bridge.OnDispatch = () => actMs = watch.Elapsed.TotalMilliseconds;
+        try
+        {
+            await AutoPlayRecovery.RunAsync(t => loop.PlayOnceAsync(t), result => Assert.Equal("play_card", result.Acted),
+                deadline.Token, budgetGuard: f.Budget, turnGate: f.Gate);
+            throw new Exception("Expected to stop on the two-request cap.");
+        }
+        catch (AutoPlayStoppedException ex) { Assert.Equal(StopKindPolicy.Budget, ex.Kind); }
+        Assert.False(reply.IsCompleted);
+        Assert.Equal(1, f.Bridge.ActCalls);
+        Assert.Equal(1, model.Requests.Count);
+        Assert.True(model.Requests.Single().Messages.Any(m => m.Content?.Contains("Any ideas?") == true));
+        Assert.Equal(2, f.Budget.RequestCount);
+        var before = f.Budget.ConsumedTokens;
+        f.Client.Finish.SetResult("Defend.");
+        Assert.Equal("Defend.", await reply);
+        Assert.Equal(before + 17, f.Budget.ConsumedTokens);
+        Assert.Equal(2, f.Budget.RequestCount);
+        Assert.Equal(2, f.History.Snapshot().Count);
+        Console.WriteLine($"  pending-chat play_requests={model.Requests.Count} chat_requests={f.Client.Sent} dispatch_ms={actMs:F1}");
+    }
+
+    public static async Task TeamReplies_SignalsAndEpochs()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var f = new ReplyFixture();
+        var delayed = f.Send("question", token: deadline.Token);
+        await f.Client.Entered.Task.WaitAsync(deadline.Token);
+        await f.Gate.WaitAsync(deadline.Token);
+        try
+        {
+            Assert.Contains("你负责", await f.Send("taking left", TeamIntent.ForFocusFire(0)));
+            Assert.Contains("不要", f.History.FocusFireInstruction()!);
+            Assert.Contains("一起集火", await f.Send("hit right together", TeamIntent.ForTargetAnnounce(1)));
+            Assert.Contains("一起集火", f.History.FocusFireInstruction()!);
+            Assert.Equal(1, f.Client.Sent);
+            Assert.Equal(0, f.Gate.CurrentCount);
+        }
+        finally { f.Gate.Release(); }
+        f.Client.Finish.SetResult("obsolete reply");
+        Assert.False((await delayed).Contains("obsolete"));
+        Assert.False(f.History.Snapshot().Any(t => t.Text.Contains("obsolete")));
+        var old = f.History.Version;
+        f.History.ObserveCombatScope("|-1|2");
+        Assert.Null(f.History.Receive(old, "|-1|1", "late", TeamIntent.ForFocusFire(0)));
+        Assert.Null(f.History.LatestFocusFire());
+        Assert.Null(f.History.LatestIntent(TeamIntent.TargetAnnounce));
+        Assert.False(f.History.BuildTeamContext()!.Contains("hit right"));
+        Assert.True(f.History.Snapshot().Any(t => t.Text == "hit right together"));
+        f.History.ObserveCombatScope("|-1|1");
+        Assert.True(f.History.LatestFocusFire() == null, "Revisiting a scope must not revive a retired signal.");
+        f.Bridge.CompactStateJson = """{"screen":"MAP"}""";
+        Assert.Contains("未采用", await f.Send("wrong screen", TeamIntent.ForFocusFire(0)));
+        Assert.Equal(1, f.Client.Sent);
+        Assert.Equal(0, f.Bridge.ActCalls);
+    }
+
+    public static async Task TeamReplies_BudgetAndPriority()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        foreach (var mode in new[] { "last", "spent", "token", "busy", "dispatch-race", "cap-change" })
+        {
+            var f = new ReplyFixture();
+            if (mode == "last") f.Budget = new SessionBudgetGuard(maxRequests: 1);
+            if (mode == "spent") f.Budget = new SessionBudgetGuard(maxRequests: 1, initialRequests: 1);
+            if (mode == "token") f.Budget = new SessionBudgetGuard(maxTokens: 1000);
+            if (mode == "busy") await f.Gate.WaitAsync(deadline.Token);
+            if (mode == "dispatch-race") f.Client.BeforeSend = () => Assert.True(f.Gate.Wait(0));
+            if (mode == "cap-change") f.Client.BeforeSend = () => f.Budget.UpdateLimits(null, 1);
+            var requests = f.Budget.RequestCount;
+            var response = await f.Send("hello", token: deadline.Token);
+            Assert.Contains("优先出牌", response);
+            Assert.Equal(0, f.Client.Sent, mode);
+            Assert.Equal(requests, f.Budget.RequestCount, mode);
+            Assert.Equal(1, f.History.Snapshot().Count);
+            Assert.Equal(mode is "busy" or "dispatch-race" ? 0 : 1, f.Gate.CurrentCount);
+            await f.Send("mine", TeamIntent.ForFocusFire(0));
+            Assert.Equal(0, f.History.LatestFocusFire()!.enemy_index);
+            Assert.Equal(requests, f.Budget.RequestCount);
+        }
+    }
+
+    public static async Task TeamReplies_Interruptions()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        foreach (var mode in new[] { "cancel", "fault", "clear", "reset", "turn", "retry" })
+        {
+            using var source = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
+            var f = new ReplyFixture();
+            var original = f.Budget;
+            f.Client.Retry = mode == "retry";
+            var pending = f.Send("first", token: source.Token);
+            await f.Client.Entered.Task.WaitAsync(deadline.Token);
+            if (mode != "retry")
+            {
+                try
+                {
+                    await f.Send("duplicate", token: deadline.Token);
+                    throw new Exception("Concurrent ordinary chat was accepted.");
+                }
+                catch (InvalidOperationException) { }
+            }
+            if (mode == "turn") f.History.ObserveCombatScope("|-1|2");
+            if (mode == "clear") f.History.Clear();
+            if (mode == "reset") f.Budget = new SessionBudgetGuard(maxRequests: 3);
+            if (mode == "cancel") source.Cancel();
+            else if (mode == "fault") f.Client.Finish.SetException(new HttpRequestException("offline"));
+            else f.Client.Finish.SetResult("late output");
+            try
+            {
+                Assert.False((await pending).Contains("late output"));
+                Assert.True(mode is "clear" or "reset" or "turn", mode);
+            }
+            catch (OperationCanceledException) when (mode == "cancel") { }
+            catch (InvalidOperationException) when (mode is "fault" or "retry") { }
+            Assert.Equal(1, original.RequestCount, mode);
+            Assert.Equal(1, f.Client.Sent, mode);
+            Assert.Equal(1, f.Gate.CurrentCount, mode);
+            Assert.Equal(mode == "clear" ? 0 : 1, f.History.Snapshot().Count, mode);
+            if (mode == "reset") Assert.Equal(0, f.Budget.ConsumedTokens);
+            f.Client = new PendingReply();
+            f.Client.Finish.SetResult("fresh output");
+            Assert.Equal("fresh output", await f.Send("next", token: deadline.Token));
+            Assert.Equal(mode == "reset" ? 1 : 2, f.Budget.RequestCount, mode);
+        }
+    }
+}

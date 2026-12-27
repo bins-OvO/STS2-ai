@@ -179,12 +179,18 @@ internal static class TurnPlanPolicy
             var targets = found.TryGetProperty("targets", out var list) && list.ValueKind == JsonValueKind.Array
                 ? list.EnumerateArray().Where(item => item.ValueKind == JsonValueKind.Number && item.TryGetInt32(out _)).Select(item => item.GetInt32()).ToList()
                 : new List<int>();
+            var targetKind = (ReadString(found, "target") ?? ReadString(found, "target_index_space")
+                ?? ReadString(found, "target_type"))?.ToLowerInvariant();
+            var isPlayerTarget = targetKind is "player" or "players" or "ally" or "anyally" or "anyplayer";
             if (targets.Count == 0)
             {
+                // No candidates for an indexed card is different from a card such as Defend.
+                if (isPlayerTarget || targetKind is "enemy" or "enemies" or "anyenemy"
+                    || ReadBool(found, "requires_target") == true)
+                    return Stop(action, TurnPlanStopReasons.TargetGone);
                 return new StepResolution(action, index, null, null, null);
             }
 
-            var isPlayerTarget = IsPlayerTarget(found);
             var standing = targets.Where(target => isPlayerTarget ? PlayerStanding(root, target) : EnemyStanding(root, target)).ToList();
             if (step.TargetIndex is { } chosen)
             {
@@ -486,17 +492,6 @@ internal static class TurnPlanPolicy
         }
 
         return false;
-    }
-
-    private static bool IsPlayerTarget(JsonElement card)
-    {
-        var target = ReadString(card, "target") ?? ReadString(card, "target_index_space");
-        return target != null && (
-            string.Equals(target, "player", StringComparison.OrdinalIgnoreCase)
-            || string.Equals(target, "players", StringComparison.OrdinalIgnoreCase)
-            || string.Equals(target, "ally", StringComparison.OrdinalIgnoreCase)
-            || string.Equals(target, "anyally", StringComparison.OrdinalIgnoreCase)
-            || string.Equals(target, "anyplayer", StringComparison.OrdinalIgnoreCase));
     }
 
     private static bool PlayerStanding(JsonElement root, int index)

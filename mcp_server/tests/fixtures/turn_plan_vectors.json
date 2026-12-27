@@ -78,7 +78,12 @@
         {"i": 1, "cid": 12, "line": "Defend", "playable": true, "targets": []},
         {"i": 2, "cid": 13, "line": "Bash", "playable": false, "targets": [0, 1]},
         {"i": 3, "cid": 14, "line": "Pommel", "playable": true, "targets": [1]},
-        {"i": 4, "cid": 15, "line": "Inspire", "playable": true, "target_type": "AnyAlly", "target_index_space": "players", "targets": [1]}
+        {"i": 4, "cid": 15, "line": "Inspire", "playable": true, "target_type": "AnyAlly", "target_index_space": "players", "targets": [1]},
+        {"i": 5, "cid": 16, "line": "Aim", "playable": true, "target": "enemy", "targets": []},
+        {"i": 6, "cid": 17, "line": "Assist", "playable": true, "target": "player", "targets": []},
+        {"i": 7, "cid": 18, "line": "Hit", "playable": true, "target": "enemies", "targets": []},
+        {"i": 8, "cid": 19, "line": "Aid", "playable": true, "target_index_space": "players", "targets": []},
+        {"i": 9, "cid": 20, "line": "Sweep", "playable": true, "target_type": "AllEnemies", "targets": []}
       ],
       "players": [
         {"i": 0, "alive": true, "is_local": true},
@@ -94,6 +99,12 @@
   "resolve": [
     {"name": "cid finds the moved card", "step": {"action": "play_card", "card_cid": 12}, "require_cid": true, "expect": {"stop_reason": null, "card_index": 1, "target_index": null, "option_index": null}},
     {"name": "cid with explicit standing target", "step": {"action": "play_card", "card_cid": 11, "target_index": 1}, "require_cid": true, "expect": {"stop_reason": null, "card_index": 0, "target_index": 1, "option_index": null}},
+    {"name": "targeted card with no offered target rejects obsolete target", "step": {"action": "play_card", "card_cid": 16, "target_index": 0}, "require_cid": true, "expect": {"stop_reason": "target_gone"}},
+    {"name": "targeted card with no offered target cannot auto-pick", "step": {"action": "play_card", "card_cid": 16}, "require_cid": true, "expect": {"stop_reason": "target_gone"}},
+    {"name": "ally-targeted card with no valid player cannot dispatch untargeted", "step": {"action": "play_card", "card_cid": 17, "target_index": 2}, "require_cid": true, "expect": {"stop_reason": "target_gone"}},
+    {"name": "compact enemy index space with zero targets stops", "step": {"action": "play_card", "card_cid": 18}, "require_cid": true, "expect": {"stop_reason": "target_gone"}},
+    {"name": "player index space with zero targets stops", "step": {"action": "play_card", "card_cid": 19}, "require_cid": true, "expect": {"stop_reason": "target_gone"}},
+    {"name": "area damage needs no target index", "step": {"action": "play_card", "card_cid": 20}, "require_cid": true, "expect": {"stop_reason": null, "card_index": 9, "target_index": null, "option_index": null}},
     {"name": "dead target stops", "step": {"action": "play_card", "card_cid": 11, "target_index": 0}, "require_cid": true, "expect": {"stop_reason": "target_gone"}},
     {"name": "only standing target is filled in", "step": {"action": "play_card", "card_cid": 11}, "require_cid": true, "expect": {"stop_reason": null, "card_index": 0, "target_index": 1, "option_index": null}},
     {"name": "target not offered by the card", "step": {"action": "play_card", "card_cid": 14, "target_index": 0}, "require_cid": true, "expect": {"stop_reason": "target_gone"}},

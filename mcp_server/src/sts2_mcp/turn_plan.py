@@ -143,9 +143,19 @@ def _play_card(step: PlanStep, root: dict, require_cid: bool) -> StepResolution:
         target for target in raw_targets if not isinstance(target, bool)
         and isinstance(target, int) and _INT32_MIN <= target <= _INT32_MAX
     ] if isinstance(raw_targets, list) else []
+    target = _read_string(card, "target")
+    if target is None:
+        target = _read_string(card, "target_index_space")
+    if target is None:
+        target = _read_string(card, "target_type")
+    target_kind = (target or "").lower()
+    is_player_target = target_kind in {"player", "players", "ally", "anyally", "anyplayer"}
     if not targets:
+        # An indexed card with no candidates cannot be played like an untargeted Defend.
+        if (is_player_target or target_kind in {"enemy", "enemies", "anyenemy"}
+                or _read_bool(card, "requires_target") is True):
+            return _stop(action, STOP_TARGET_GONE)
         return StepResolution(action, index, None, None, None)
-    is_player_target = _is_player_target(card)
     standing = [
         target for target in targets
         if (_player_standing(root, target) if is_player_target else _enemy_standing(root, target))
@@ -348,10 +358,6 @@ def _enemy_standing(root: dict, index: int) -> bool:
         if isinstance(enemy, dict) and _read_int(enemy, "i") == index:
             return _read_bool(enemy, "alive") is True and _read_bool(enemy, "hittable") is True
     return False
-
-def _is_player_target(card: dict) -> bool:
-    target = _read_string(card, "target") or _read_string(card, "target_index_space")
-    return target is not None and target.lower() in {"player", "players", "ally", "anyally", "anyplayer"}
 
 def _player_standing(root: dict, index: int) -> bool:
     combat = root.get("combat")

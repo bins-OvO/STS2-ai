@@ -79,6 +79,7 @@ internal static class SettingsClone
             VisionMode = source.VisionMode,
             HudMode = source.HudMode,
             ShowTeamReplyCaptions = source.ShowTeamReplyCaptions,
+            ShowTeammateStatusHud = source.ShowTeammateStatusHud,
             PauseHotkey = source.PauseHotkey,
             RunJournalEnabled = source.RunJournalEnabled,
             MaxOutputTokens = source.MaxOutputTokens,

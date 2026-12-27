@@ -14,6 +14,15 @@ internal sealed class CompanionConnection
     private readonly int _port;
     private readonly int _pid;
     private readonly HttpClient _http;
+    private CompanionHudStatus? _hudStatus;
+
+    // This is the same verified read used by the multiplayer panel, not a new polling endpoint.
+    // A cache lives on this particular connection; a replacement seat cannot inherit its state.
+    public CompanionHudStatus? CurrentHudStatus(long nowMs)
+    {
+        var snapshot = Volatile.Read(ref _hudStatus);
+        return snapshot != null && snapshot.IsFresh(nowMs) ? snapshot : null;
+    }
 
     public CompanionConnection(int port, int pid, string token, HttpClient? http = null)
     {
@@ -67,13 +76,17 @@ internal sealed class CompanionConnection
             var health = await _http.GetStringAsync($"http://127.0.0.1:{_port}/health", deadline.Token);
             if (!CompanionHealth.IsExpectedProcess(health, _port, _pid))
             {
+                Volatile.Write(ref _hudStatus, null);
                 return null;
             }
 
-            return await _http.GetStringAsync($"http://127.0.0.1:{_port}/state", deadline.Token);
+            var state = await _http.GetStringAsync($"http://127.0.0.1:{_port}/state", deadline.Token);
+            Volatile.Write(ref _hudStatus, CompanionHudStatus.Parse(health, state, Environment.TickCount64));
+            return state;
         }
         catch (Exception)
         {
+            Volatile.Write(ref _hudStatus, null);
             return null;
         }
     }

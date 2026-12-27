@@ -170,7 +170,8 @@ internal sealed partial class AgentOverlayHost
     private static bool IsPanelVisible()
     {
         return _instance?._panel?.Visible == true || _instance?._hud?.Visible == true ||
-            _instance?._teamCaption?.Visible == true || _instance?._edgeTab?.Visible == true;
+            _instance?._teamCaption?.Visible == true || _instance?._teamHudStatus?.Visible == true ||
+            _instance?._edgeTab?.Visible == true;
     }
 
     private static void HideForCapture()
@@ -182,6 +183,7 @@ internal sealed partial class AgentOverlayHost
         if (_instance._panel != null) _instance._panel.Visible = false;
         if (_instance._hud != null) _instance._hud.Visible = false;
         if (_instance._teamCaption != null) _instance._teamCaption.Visible = false;
+        if (_instance._teamHudStatus != null) _instance._teamHudStatus.Visible = false;
         if (_instance._edgeTab != null)
         {
             _instance._edgeTab.Visible = false;

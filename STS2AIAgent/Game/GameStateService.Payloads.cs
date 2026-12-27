@@ -878,6 +878,7 @@ internal sealed class CombatPlayerSummaryPayload
     public int focus { get; init; }
 
     public bool is_alive { get; init; }
+    public bool ready_to_end_turn { get; init; }
 }
 
 internal sealed class RunPlayerSummaryPayload

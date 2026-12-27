@@ -238,7 +238,8 @@ internal static class GameStateServiceRelocationContractTests
         // is_rotating_dread rides along for Dread lobbies.
         ["BuildCharacterSelectPlayerPayload"] = ("STS2AIAgent/Game/GameStateService.Menus.cs", "7b7cedec7d3ba7e2ef90bc1ebd40b9faa9c8df74c226fefc5c6ecc5cb504f4d2"),
         ["BuildRunPlayerSummaryPayload"] = ("STS2AIAgent/Game/GameStateService.Run.cs", "896dec5e055fc6dcb06693f6114ca57954c0e49efcf532ae6d40ce3eb6b4814b"),
-        ["BuildCombatPlayerSummaryPayload"] = ("STS2AIAgent/Game/GameStateService.Combat.cs", "f3a846917b3a8fe485a377a164a2e9bd3e649684150da7a42c6d3a46df3312e0"),
+        // Public end-turn confirmations now travel with the other combat party facts.
+        ["BuildCombatPlayerSummaryPayload"] = ("STS2AIAgent/Game/GameStateService.Combat.cs", "2ebcefaf9ac3b084b93d3f3b5a7e88a6d2b065dc43a62e5e2ecea89f6a36ef0e"),
         ["GetCardTargetIndexSpace"] = ("STS2AIAgent/Game/GameStateService.Combat.cs", "df45d23fd058b00cec7086bba4173505b24d06bc266174689090914d58cb292a"),
         ["GetPotionTargetIndexSpace"] = ("STS2AIAgent/Game/GameStateService.Combat.cs", "86faccbf9996fcf2bf11576bd3855533efe2b3e13a92abe658e49b2cf3d06a06"),
         ["GetCardTargetIndices"] = ("STS2AIAgent/Game/GameStateService.Combat.cs", "7195b047180d7c0e157357744404eac01315c0aee8081420cd75e4bd42b1d73c"),

@@ -267,7 +267,8 @@ internal sealed partial class AgentLoop
         int initialRequests = 0,
         Action<string>? reportPhase = null,
         Action? onFirstPrimaryRequest = null,
-        string? planStateJson = null)
+        string? planStateJson = null,
+        bool coordinatePlan = false)
     {
         string? lastText = null;
         string? lastReasoning = null;
@@ -311,8 +312,14 @@ internal sealed partial class AgentLoop
         };
 
         // The one place an act from the model -- a tool call or JSON in the reply text -- is executed.
-        async Task<(string ResultJson, string? Error)> RunActAsync(string argumentsJson)
+        async Task<(string ResultJson, string? Error, AgentTurnResult? Plan)> RunActAsync(string argumentsJson)
         {
+            // A companion may need to play setup before even the first hit. Both act channels enter here.
+            if (coordinatePlan && planStateJson != null && CoopTurnPlan.Create(planStateJson, argumentsJson, ref _coopRound) is { } coop)
+            {
+                var result = await ContinuePlanAsync(Receipt(), argumentsJson, planStateJson, cancellationToken, checkState, reportPhase, coop);
+                return (result.ActResultJson ?? "{}", result.Error, result);
+            }
             var reason = TryReadActReason(argumentsJson);
             reportPhase?.Invoke(PlayPhases.ExecutingAction);
             var outcome = await ExecuteActAsync(argumentsJson, cancellationToken, checkState,
@@ -320,7 +327,7 @@ internal sealed partial class AgentLoop
             if (outcome.Error != null)
             {
                 lastActError = outcome.Error;
-                return (outcome.ResultJson, outcome.Error);
+                return (outcome.ResultJson, outcome.Error, null);
             }
 
             // Real reasoning_content wins; the act-args reason is the fallback.
@@ -330,7 +337,7 @@ internal sealed partial class AgentLoop
             actFingerprint = outcome.Fingerprint;
             actUnsettled = outcome.Unsettled;
             lastActError = null;
-            return (outcome.ResultJson, null);
+            return (outcome.ResultJson, null, null);
         }
 
         try
@@ -452,6 +459,7 @@ internal sealed partial class AgentLoop
                     if (mayAct && ActJsonParser.TryParse(completion.Content, wholeReplyOnly: channel != ActChannel.ReplyJson, out var actJson))
                     {
                         var parsed = await RunActAsync(actJson);
+                        if (parsed.Plan != null) return parsed.Plan;
                         if (parsed.Error == null && stopAfterAct)
                         {
                             return planStateJson == null ? Receipt()
@@ -544,6 +552,7 @@ internal sealed partial class AgentLoop
                         }
 
                         var actOutcome = await RunActAsync(call.ArgumentsJson);
+                        if (actOutcome.Plan != null) return actOutcome.Plan;
                         messages.Add(LlmMessage.Tool(call.Id, actOutcome.ResultJson));
                         if (actOutcome.Error == null)
                         {
@@ -777,7 +786,8 @@ internal sealed partial class AgentLoop
         Action<string, string>? onAccepted = null,
         bool requireSandpitEscape = false,
         bool stopPlanOnPending = false,
-        bool isChat = false)
+        bool isChat = false,
+        Action<string>? validatePlan = null)
     {
         string? acceptedAction = null;
         string? acceptedResponse = null;
@@ -804,6 +814,7 @@ internal sealed partial class AgentLoop
             var descriptors = ReadSnapshotPart(snapshot, "available_actions", JsonValueKind.Array);
             var compactJson = state.GetRawText();
             checkState?.Invoke(compactJson);
+            validatePlan?.Invoke(compactJson);
             var actionsJson = descriptors.GetRawText();
             var legal = ReadActionNames(state);
             if (!legal.Contains(action, StringComparer.OrdinalIgnoreCase))
@@ -900,6 +911,7 @@ internal sealed partial class AgentLoop
                 {
                     if (_settings().NonCombatOnlyEnabled && NonCombatOnlyPolicy.IsCombatSnapshot(latest))
                         throw new NonCombatOnlyYieldException();
+                    validatePlan?.Invoke(latest);
                     if (action == "play_card" && expectedCardCid is { } expectedCid
                         && TurnPlanPolicy.FindCardIndex(latest, expectedCid) != cardIndex)
                         throw new ApiException(409, "invalid_target", "The card moved before dispatch; read state again.");

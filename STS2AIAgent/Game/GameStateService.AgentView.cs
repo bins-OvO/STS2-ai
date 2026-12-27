@@ -296,7 +296,8 @@ internal static partial class GameStateService
                 energy = other.energy,
                 stars = other.stars,
                 focus = other.focus,
-                is_alive = other.is_alive
+                is_alive = other.is_alive,
+                ready_to_end_turn = other.ready_to_end_turn
             }).ToArray(),
             end_turn_will_kill_player = combat.end_turn_will_kill_player,
             lethal_risks = combat.lethal_risks.Select(risk => new

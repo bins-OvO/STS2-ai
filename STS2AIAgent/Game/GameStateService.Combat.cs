@@ -623,7 +623,8 @@ internal static partial class GameStateService
             energy = player.PlayerCombatState?.Energy ?? 0,
             stars = player.PlayerCombatState?.Stars ?? 0,
             focus = player.Creature.GetPowerAmount<FocusPower>(),
-            is_alive = player.Creature.IsAlive
+            is_alive = player.Creature.IsAlive,
+            ready_to_end_turn = CombatManager.Instance.IsPlayerReadyToEndTurn(player)
         };
     }
 

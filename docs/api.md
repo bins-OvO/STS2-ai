@@ -397,7 +397,7 @@ curl -s http://127.0.0.1:8080/state | jq .
 | --- | --- | --- |
 | `action_readiness` | object | 执行器此刻是否接受战斗动作，不接受时卡在哪一步。见下 |
 | `player` | object | 本地玩家的战斗状态 |
-| `players` | object[] | 本局全部玩家的战斗血线（含本地玩家）。联机时用来判断队友是否需要救援；单人局只有一项 |
+| `players` | object[] | 本局全部玩家的战斗摘要（含本地玩家）。`ready_to_end_turn` 为布尔值，表示该玩家已确认结束本回合。单人局只有一项 |
 | `hand` | object[] | 本地玩家手牌 |
 | `enemies` | object[] | 场上敌人 |
 | `end_turn_will_kill_player` | boolean | 此刻直接结束回合是否会打死本地玩家。包含敌人意图和中毒、缠绕等持续伤害，逐条依据见 `lethal_risks`。单人标准局能确认单颗闪电球先击杀唯一敌人时，省略厄运致死项 |
@@ -681,7 +681,7 @@ Fool 的旋律系统（v0.113.0+）：旋律牌带 `Wah` / `Cho` / `Ki` 标签�
 | `dominion_id` | string \| null | Dread 模式当前生效的 Dominion id；非 Dread 局为 null（v0.113.0+） |
 | `is_custom_game` | boolean | 本局是否来自自定义开局界面（v0.113.0+） |
 | `is_rotating_character` | boolean | 本地玩家是否处于 Dread 轮换角色模式（v0.113.0+） |
-| `players[]` | object[] | 队伍摘要（含本地玩家），字段同 `combat.players[]` 另加 `gold`、`deck[]`、`relics[]`、`potions[]`，见下 |
+| `players[]` | object[] | 队伍摘要（含本地玩家），不含战斗专用的 `ready_to_end_turn`，另加 `gold`、`deck[]`、`relics[]`、`potions[]`，见下 |
 
 #### `run.players[]` 的牌组、遗物与药水
 
@@ -1184,7 +1184,7 @@ compact 的 `combat` 原样携带 `/state` 的 `action_readiness`、`end_turn_wi
 | `combat.enemies[]` | `powers` | 敌方 Power 短行，同上 |
 | `combat.enemies[]` | `intents[]` | 怪物下一招的数值拆解：`i`（意图序号）、`intent_type`、`label`、`damage`、`hits`、`total_damage`、`status_card_count` |
 | `combat.enemies[]` | `base_max_hp` | 联机缩放前的基础血量；元数据的 `min_hp` / `max_hp` 与它同量纲，实况 `max_hp` 是缩放后的值 |
-| `combat.players[]` | `player_id` / `slot_index` / `is_local` / `is_connected` / `character_id` / `character_name` / `current_hp` / `max_hp` / `block` / `energy` / `stars` / `focus` / `is_alive` | 队伍血线（含本地玩家），用于判断队友是否需要救援 |
+| `combat.players[]` | `player_id` / `slot_index` / `is_local` / `is_connected` / `character_id` / `character_name` / `current_hp` / `max_hp` / `block` / `energy` / `stars` / `focus` / `is_alive` / `ready_to_end_turn` | 队伍血线（含本地玩家）。原始和紧凑战斗摘要中的 `ready_to_end_turn` 为布尔值，表示该玩家已确认结束本回合。队友手牌不在摘要内 |
 | `combat.hand[]` | `card_id` | 手牌内部 ID，用于 `get_game_data_item` 精确查询 |
 | `combat.hand[]` | `playable` / `can_play_result` / `why` | 可用性和原生判定沿用原始手牌快照。手牌不可用时 `why` 为其 `unplayable_reason` |
 | `combat.hand[]` | `upgraded` / `energy_cost` / `star_cost` | 结构化数值，与 `line` 里文本化的费用同源；判断「这手还能打什么」不必解析本地化字符串 |
@@ -1200,7 +1200,7 @@ compact 的 `combat` 原样携带 `/state` 的 `action_readiness`、`end_turn_wi
 | `map` | `open` | 原始 `map.is_open`；关闭时图结构仍可读，不能据此发起移动 |
 | `map` | `nodes[]` | 全图节点：`coord`（`"row,col"`）、`node_type`、`visited`、`children[]`（同样 `"row,col"`）。`options[]` 只给当前可走的 1–3 个，**只有 `nodes[]` 能用来做跨楼层路线规划** |
 | `map` | `boss_node` / `second_boss_node` | 一 / 二 号 Boss 坐标（`"row,col"`）；`/state` 的 `boss_node` 对象在这里压成字符串 |
-| `run` | `players[]` | 队伍摘要，字段同 `combat.players[]`，另有 `gold` 以及每位玩家的 `deck[]` / `relics[]` / `potions[]`（与 `/state` 同形） |
+| `run` | `players[]` | 队伍摘要，不含战斗专用的 `ready_to_end_turn`，另有 `gold` 以及每位玩家的 `deck[]` / `relics[]` / `potions[]`（与 `/state` 同形） |
 | `chest.relics[]` | `relic_id` | 宝箱遗物 ID，配合 `i` 供 `choose_treasure_relic` 使用 |
 | `modal` | `underlying_screen` | 覆盖层底下的逻辑界面名，用于「先解覆盖层再规划房间」 |
 | `rest.options[]` | `option_id` | 休息点选项的稳定标识（`HEAL` / `SMITH` …）。`line` 是给人读的本地化文本，**按 id 分支才不会随语言漂移** |

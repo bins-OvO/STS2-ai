@@ -234,6 +234,15 @@ internal sealed partial class AgentLoop
                     + FormatStrategyForPrompt(strategy), ContextPart.Guidance));
             }
 
+            var coordinatePlan = settings.TurnPlansEnabled && _teamContext != null
+                && playInstruction == null && screen == "COMBAT";
+            if (coordinatePlan)
+            {
+                messages.Add(LlmMessage.System(
+                    "Plan only your companion's cards by cid. Include independent block, setup and follow-up hits in one plan. "
+                    + "Use settled powers and target previews. The human's hand is unknown. Never rely on a future buff or poll for it.",
+                    ContextPart.Guidance));
+            }
             var teamContext = _teamContext?.Invoke();
             if (!string.IsNullOrEmpty(teamContext))
             {
@@ -302,7 +311,8 @@ internal sealed partial class AgentLoop
                         _acknowledgePlayInstruction?.Invoke(pendingInstruction.Id);
                 },
                 // The frame the model plans against: a whole-turn plan stops when the game leaves it.
-                planStateJson: stateJson);
+                planStateJson: stateJson,
+                coordinatePlan: coordinatePlan);
             _lastPlayFailed = result.Error != null;
             _lastPlayTookNoAction = result.Acted == null;
             _consecutiveUnsettled = result.ExecutedUnsettled ? _consecutiveUnsettled + 1 : 0;

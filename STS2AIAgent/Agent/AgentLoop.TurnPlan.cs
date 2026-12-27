@@ -9,6 +9,7 @@ internal sealed record PlanStepReceipt(string Action, string? Reason, string? Fi
 /// <summary>
 /// The executor of a whole-turn plan (W3): after the model's first act succeeds, the rest of the turn
 /// it put in <c>then</c> runs here, one step at a time, without another model request.
+/// A companion can enter before the first act so its entire sequence uses the same gates.
 /// </summary>
 /// <remarks>
 /// Before every step: a fresh compact read, a queued player instruction stops the plan (the player's
@@ -23,6 +24,8 @@ internal sealed record PlanStepReceipt(string Action, string? Reason, string? Fi
 /// </remarks>
 internal sealed partial class AgentLoop
 {
+    private CoopTurnPlan.Round? _coopRound;
+
     /// <summary>How long a follow-up step waits for the previous card to resolve.</summary>
     internal static readonly TimeSpan PlanStepSettleBudget = TimeSpan.FromSeconds(8);
 
@@ -32,16 +35,20 @@ internal sealed partial class AgentLoop
         string planStateJson,
         CancellationToken token,
         Action<string>? checkState,
-        Action<string>? reportPhase)
+        Action<string>? reportPhase,
+        CoopTurnPlan? coop = null)
     {
-        var plan = TurnPlanPolicy.Parse(argumentsJson);
-        if (plan.Then.Count == 0 || string.IsNullOrWhiteSpace(first.Acted))
+        var plan = coop?.Plan ?? TurnPlanPolicy.Parse(argumentsJson);
+        if (coop == null && (plan.Then.Count == 0 || string.IsNullOrWhiteSpace(first.Acted)))
         {
             return first;
         }
 
         var turnId = Guid.NewGuid().ToString("N")[..12];
-        var steps = new List<PlanStepReceipt> { new(first.Acted!, plan.First?.Reason ?? first.Reasoning, first.StateFingerprint) };
+        var steps = new List<PlanStepReceipt>();
+        var remaining = plan.Then.ToList();
+        if (coop != null) remaining.Insert(0, plan.First!);
+        else steps.Add(new(first.Acted!, plan.First?.Reason ?? first.Reasoning, first.StateFingerprint));
         var lastAction = first.Acted;
         var lastResult = first.ActResultJson;
         var lastFingerprint = first.StateFingerprint;
@@ -49,7 +56,9 @@ internal sealed partial class AgentLoop
 
         AgentTurnResult Receipt(string stop) => new()
         {
-            AssistantText = first.AssistantText, Reasoning = first.Reasoning,
+            AssistantText = first.AssistantText, Reasoning = first.Reasoning ?? steps.FirstOrDefault()?.Reason,
+            WaitingForGame = lastAction == null && stop is TurnPlanStopReasons.TargetGone or TurnPlanStopReasons.TurnChanged
+                or TurnPlanStopReasons.ScreenChanged or TurnPlanStopReasons.Unsettled or TurnPlanStopReasons.PlayerInstruction,
             Acted = lastAction, ActResultJson = lastResult, StateFingerprint = lastFingerprint,
             ExecutedUnsettled = lastUnsettled, ToolRounds = first.ToolRounds, ReadToolRounds = first.ReadToolRounds,
             StreamDemoted = first.StreamDemoted, Usage = first.Usage, RequestsSpent = first.RequestsSpent,
@@ -73,7 +82,7 @@ internal sealed partial class AgentLoop
             if (!baseline.RootElement.TryGetProperty("screen", out var screen) || screen.GetString() != "COMBAT")
                 return Receipt(TurnPlanStopReasons.IllegalAction);
 
-            foreach (var step in plan.Then)
+            while (remaining.Count > 0)
             {
                 token.ThrowIfCancellationRequested();
                 // Wait (bounded) for the previous card to finish resolving. Reading at once caught the
@@ -88,7 +97,8 @@ internal sealed partial class AgentLoop
                     break;
                 }
 
-                if (TurnPlanPolicy.Diverged(planStateJson, current) is { } diverged)
+                var divergence = coop == null ? TurnPlanPolicy.Diverged(planStateJson, current) : coop.CheckFrame(current);
+                if (divergence is { } diverged)
                 {
                     stop = diverged;
                     break;
@@ -100,6 +110,7 @@ internal sealed partial class AgentLoop
                     break;
                 }
 
+                var step = remaining[0];
                 if (step.Action is not ("play_card" or "end_turn" or "use_potion" or "discard_potion"))
                 {
                     stop = TurnPlanStopReasons.IllegalAction;
@@ -112,6 +123,23 @@ internal sealed partial class AgentLoop
                     break;
                 }
 
+                if (coop != null)
+                {
+                    if (coop.Blocked(step, resolved) is { } stopReason) return Receipt(stopReason);
+                    if (coop.PrepareOrWait(remaining, current, resolved))
+                    {
+                        reportPhase?.Invoke(PlayPhases.WaitingForGame);
+                        await Task.Delay(CoopTurnPlan.PollMs, token);
+                        continue;
+                    }
+                    if (remaining[0] != step)
+                    {
+                        step = remaining[0];
+                        resolved = TurnPlanPolicy.Resolve(step, current, requireCid: true);
+                        if (coop.Blocked(step, resolved) is { } changed) return Receipt(changed);
+                    }
+                }
+                remaining.RemoveAt(0);
                 var args = JsonSerializer.Serialize(new
                 {
                     action = resolved.Action,
@@ -126,11 +154,12 @@ internal sealed partial class AgentLoop
                 var outcome = await ExecuteActAsync(args, token, checkState, (action, response) =>
                 {
                     accepted = action;
+                    coop?.Accepted(step);
                     // Recorded the moment the game takes it: a later failure must still show it ran.
                     lastAction = action;
                     lastResult = response;
                     lastUnsettled = true;
-                }, stopPlanOnPending: true);
+                }, stopPlanOnPending: true, validatePlan: coop?.Guard(step with { TargetIndex = resolved.TargetIndex }));
                 if (outcome.Error != null)
                 {
                     if (accepted != null)
@@ -140,7 +169,7 @@ internal sealed partial class AgentLoop
                     }
                     else
                     {
-                        stop = TurnPlanStopReasons.Rejected;
+                        stop = coop?.DispatchStop ?? TurnPlanStopReasons.Rejected;
                     }
 
                     break;
@@ -151,10 +180,16 @@ internal sealed partial class AgentLoop
                 lastFingerprint = outcome.Fingerprint;
                 lastUnsettled = outcome.Unsettled;
                 steps.Add(new PlanStepReceipt(lastAction!, step.Reason, outcome.Fingerprint));
-                if (outcome.Unsettled)
+                if (outcome.Unsettled) return Receipt(TurnPlanStopReasons.Unsettled);
+                if (coop != null)
                 {
-                    stop = TurnPlanStopReasons.Unsettled;
-                    break;
+                    if (!CoopTurnPlan.Confirmed(lastAction, lastResult))
+                    {
+                        lastUnsettled = true;
+                        return Receipt(TurnPlanStopReasons.OutcomeUnknown);
+                    }
+                    coop.Settled(step);
+                    if (step.Action == "end_turn") break;
                 }
             }
 
@@ -167,6 +202,7 @@ internal sealed partial class AgentLoop
                 token.ThrowIfCancellationRequested();
                 var afterPlan = await _bridge.WaitUntilActionableWithStateAsync(PlanStepSettleBudget, token);
                 checkState?.Invoke(afterPlan.CompactJson);
+                if (coop?.CheckFrame(afterPlan.CompactJson) is { } tailStop) return Receipt(tailStop);
                 if (afterPlan.Actionable && _peekPlayInstruction?.Invoke(afterPlan.CompactJson) == null)
                 {
                     var autoEnd = AutopilotPolicy.Decide(afterPlan.CompactJson, nonCombatOnlyEnabled: false, playerInstructionQueued: false);
@@ -182,7 +218,9 @@ internal sealed partial class AgentLoop
                             lastAction = action;
                             lastResult = response;
                             lastUnsettled = true;
-                        }, stopPlanOnPending: true);
+                        }, stopPlanOnPending: true,
+                            validatePlan: coop?.Guard(new PlanStep("end_turn", null, null, null, null, endReason)));
+                        if (coop?.DispatchStop is { } dispatchStop) return Receipt(dispatchStop);
                         if (endOutcome.Error == null)
                         {
                             lastAction = endOutcome.Action ?? endAccepted ?? lastAction;
@@ -190,6 +228,11 @@ internal sealed partial class AgentLoop
                             lastFingerprint = endOutcome.Fingerprint;
                             lastUnsettled = endOutcome.Unsettled;
                             steps.Add(new PlanStepReceipt(lastAction!, endReason, endOutcome.Fingerprint));
+                            if (coop != null && !CoopTurnPlan.Confirmed(lastAction, lastResult))
+                            {
+                                lastUnsettled = true;
+                                stop = endOutcome.Unsettled ? TurnPlanStopReasons.Unsettled : TurnPlanStopReasons.OutcomeUnknown;
+                            }
                         }
                         else if (endAccepted != null)
                         {

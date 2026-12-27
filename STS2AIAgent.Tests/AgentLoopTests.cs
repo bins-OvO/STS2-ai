@@ -202,7 +202,7 @@ internal static class ActIndexValidatorTests
     }
 }
 
-internal static class AgentLoopTests
+internal static partial class AgentLoopTests
 {
     public static async Task ContextRefusalKeepsGuidanceAndDoesNotSend()
     {
@@ -2090,6 +2090,8 @@ internal static class AgentLoopTests
         public int ActCalls { get; private set; }
 
         public int WaitCalls { get; private set; }
+        public Action<int>? OnWait { get; set; }
+        public Action? OnDispatch { get; set; }
 
         public int CaptureCalls { get; private set; }
 
@@ -2174,6 +2176,7 @@ internal static class AgentLoopTests
             Action<string>? validateState = null, string? mode = null)
         {
             validateState?.Invoke(AtDispatchStateJson ?? CompactStateJson);
+            OnDispatch?.Invoke();
             ActCalls++;
             LastAction = action;
             LastX = x;
@@ -2215,6 +2218,7 @@ internal static class AgentLoopTests
             }
 
             WaitCalls++;
+            OnWait?.Invoke(WaitCalls);
             // An act leaves the game mid-animation; only the wait that follows sees it settle.
             if (ActCalls > _settledActs && SettledAfterWait.Count > 0)
             {

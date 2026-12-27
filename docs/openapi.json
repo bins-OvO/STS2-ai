@@ -1190,6 +1190,9 @@
           "player_id": {
             "type": "string"
           },
+          "ready_to_end_turn": {
+            "type": "boolean"
+          },
           "slot_index": {
             "format": "int32",
             "type": "integer"

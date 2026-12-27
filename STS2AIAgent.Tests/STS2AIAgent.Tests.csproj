@@ -83,6 +83,7 @@
     <Compile Include="..\STS2AIAgent\Agent\PlayStateSplit.cs" Link="Agent\PlayStateSplit.cs" />
     <Compile Include="..\STS2AIAgent\Agent\DecisionPacingGate.cs" Link="Agent\DecisionPacingGate.cs" />
     <Compile Include="..\STS2AIAgent\Agent\TurnPlanPolicy.cs" Link="Agent\TurnPlanPolicy.cs" />
+    <Compile Include="../STS2AIAgent/Agent/CoopTurnPlan.cs" Link="Agent/CoopTurnPlan.cs" />
     <Compile Include="..\STS2AIAgent\Agent\AgentLoop.TurnPlan.cs" Link="Agent\AgentLoop.TurnPlan.cs" />
     <Compile Include="..\STS2AIAgent\Agent\TurboPolicy.cs" Link="Agent\TurboPolicy.cs" />
     <Compile Include="..\STS2AIAgent\Agent\VisionPolicy.cs" Link="Agent\VisionPolicy.cs" />

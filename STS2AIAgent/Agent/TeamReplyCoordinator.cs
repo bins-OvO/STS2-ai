@@ -23,7 +23,7 @@ internal sealed class TeamReplyCoordinator
             throw new InvalidOperationException(Loc.T("上一条队伍消息仍在处理中。"));
         try
         {
-            var version = conversation.Version;
+            var version = conversation.CaptureReadStamp();
             var state = await bridge.GetCompactStateJsonAsync(token);
             token.ThrowIfCancellationRequested();
             var scope = TeamConversation.CombatScopeFromStateJson(state);

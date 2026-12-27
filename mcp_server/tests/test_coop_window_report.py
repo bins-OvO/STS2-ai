@@ -1,8 +1,11 @@
 """Offline tests for the read-only co-op observer, including fail-closed/negative cases."""
 import io
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Event, Thread
+import time
 import unittest
 from unittest.mock import patch
 
@@ -43,7 +46,7 @@ class CoopWindowReportTests(unittest.TestCase):
                 act(21, 2, req=0, tokens=None), opening(40), act(90, 3),
                 opening(110), act(200, 4), ev(210, "combat_ended"), end()]
         r = observer.report(rows, required_commands=0)
-        self.assertEqual(r["opening_to_first_accepted_ai_action_ms"],
+        self.assertEqual(r["opening_to_first_success_receipt_ms"],
                          {"samples": 3, "p50": 50, "p95": 90, "observed_opens": 3, "unmatched_opens": 0})
         self.assertEqual(r["accepted_ai_actions"], 4)
         self.assertEqual(r["accepted_ai_attributed_requests"], 3)
@@ -70,7 +73,7 @@ class CoopWindowReportTests(unittest.TestCase):
         self.assertEqual(r["accepted_ai_actions"], 2)
         self.assertEqual(r["repeat_or_late_events_skipped"], 1)
         self.assertEqual(r["repeat_or_late_decisions_skipped"], 1)
-        self.assertEqual(r["opening_to_first_accepted_ai_action_ms"]["samples"], 1)
+        self.assertEqual(r["opening_to_first_success_receipt_ms"]["samples"], 1)
 
     def test_turn_reset_closed_gate_other_source_and_changed_actions_are_not_samples(self):
         for invalidation in [ev(3, "combat_turn_changed"), ev(3, "player_action_window_closed"),
@@ -79,8 +82,8 @@ class CoopWindowReportTests(unittest.TestCase):
             with self.subTest(invalidation=invalidation):
                 r = observer.report([start(), ev(1, "combat_started"), opening(2), invalidation,
                                      act(4, 2), ev(5, "combat_ended"), end()])
-                self.assertIsNone(r["opening_to_first_accepted_ai_action_ms"]["p95"])
-                self.assertEqual(r["opening_to_first_accepted_ai_action_ms"]["unmatched_opens"], 1)
+                self.assertIsNone(r["opening_to_first_success_receipt_ms"]["p95"])
+                self.assertEqual(r["opening_to_first_success_receipt_ms"]["unmatched_opens"], 1)
 
     def test_mid_battle_attachment_does_not_fabricate_latency_or_complete_battle(self):
         rows = [start(), ev(1, "stream_ready", in_combat=True), act(100, 1),
@@ -89,7 +92,7 @@ class CoopWindowReportTests(unittest.TestCase):
         self.assertFalse(r["full_combat_boundaries_observed"])
         self.assertTrue(r["recording_finished"])
         self.assertEqual(r["accepted_ai_actions"], 1)
-        self.assertIsNone(r["opening_to_first_accepted_ai_action_ms"]["p50"])
+        self.assertIsNone(r["opening_to_first_success_receipt_ms"]["p50"])
 
     def test_reset_restart_and_backwards_clock(self):
         for last in [end(requests=1), end(pid=20)]:
@@ -112,6 +115,154 @@ class CoopWindowReportTests(unittest.TestCase):
         self.assertEqual(set(item), {"kind", "event_id", "id", "source", "action", "requests_spent", "total_tokens"})
         with self.assertRaisesRegex(ValueError, "partial"):
             list(observer.read_sse(lines[:-1]))
+
+    def test_late_receipts_require_reconciliation_and_never_add_latency(self):
+        beginning = [start(), ev(1, "combat_started"), opening(2), act(3, 1, tokens=9),
+                     opening(4), ev(5, "combat_ended")]
+        late = [act(6, 2, tokens=15), act(7, 2, tokens=15),
+                act(8, 3, action="use_potion", req=0, tokens=0)]
+        attribution = {"kind": "drain_attribution", "ms": 9, "confirmed_decision_ids": [2],
+                       "lookup_available": True, "reason": "deadline"}
+        r = observer.report(beginning + late + [attribution, end()])
+        self.assertEqual(r["late_receipts_observed"], 2)
+        self.assertEqual(r["late_receipts_attributed"], 1)
+        self.assertEqual(r["late_receipts_unattributed"], 1)
+        self.assertEqual(r["repeat_or_late_decisions_skipped"], 1)
+        self.assertEqual(r["accepted_ai_actions"], 2)
+        self.assertEqual(r["accepted_ai_reported_tokens_subtotal"], 24)
+        self.assertIsNone(r["accepted_ai_total_tokens"])
+        self.assertEqual(r["opening_to_first_success_receipt_ms"]["samples"], 1)
+        self.assertEqual(r["opening_to_first_success_receipt_ms"]["unmatched_opens"], 1)
+        with self.assertRaisesRegex(ValueError, "second combat"):
+            observer.report(beginning + [ev(9, "combat_started"), end()])
+        with self.assertRaisesRegex(ValueError, "unobserved"):
+            observer.report(beginning + late + [{**attribution, "confirmed_decision_ids": [99]}, end()])
+
+    def test_late_scope_and_plan_are_required_for_ambiguous_actions(self):
+        timely = [act(1, 1)]
+        late = [act(2, 2), act(3, 3, action="use_potion"),
+                act(4, 4, action="discard_potion"), act(5, 5), act(6, 6, action="end_turn"),
+                act(7, 7, action="confirm_selection")]
+        log = [{"id": e["id"], "run_id": "R", "turn_id": p,
+                "source": e["source"], "action": e["action"]}
+               for e, p in zip(timely + late, ["good", "good", "good", "reward", "good", "another", None])]
+        log[4]["run_id"] = "different-run"
+        log[5]["source"] = "native_mcp"
+        self.assertEqual(observer.attribute_late(timely, late, log, "R"), [2, 3])
+        self.assertEqual(observer.attribute_late(timely, late, log, "run_unknown"), [])
+        self.assertEqual(observer.attribute_late(timely, late, None, "R"), [])
+
+    def test_real_loopback_sse_connection_close_drain_has_bounded_deadline(self):
+        # A real stdlib loopback fixture checks socket-timeout handling with an HTTP response
+        # whose Connection: close detached HTTPConnection.sock. No game or model is contacted.
+        stop = Event()
+        served = []
+        stream = [("stream_ready", {"in_combat": False}),
+                  ("combat_started", {"run_id": "fixture"}),
+                  ("player_action_window_opened", {"screen": "COMBAT", "actions": ["play_card"]}),
+                  ("combat_ended", {"run_id": "fixture"}),
+                  ("decision_made", {"id": 1, "source": "agent_loop", "action": "play_card",
+                                     "requests_spent": 1, "total_tokens": None})]
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+            def do_GET(self):
+                served.append(self.path)
+                if self.path == "/events":
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream")
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+                    for i, (kind, data) in enumerate(stream, 1):
+                        if i == 5:
+                            time.sleep(.03)
+                        envelope = json.dumps({"event_id": i, "type": kind, "data": data})
+                        self.wfile.write(("data: " + envelope + "\n\n").encode())
+                        self.wfile.flush()
+                    stop.wait(2)
+                else:
+                    body = [{"id": 1, "source": "agent_loop", "action": "play_card",
+                             "run_id": "fixture"}] if self.path == "/decisions?limit=200" else {
+                                 "service": "sts2-ai-agent", "process_id": 4, "instance_role": "companion",
+                                 "session_requests": 9}
+                    raw = json.dumps({"data": body}).encode()
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(raw)))
+                    self.end_headers()
+                    self.wfile.write(raw)
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = Thread(target=lambda: server.serve_forever(poll_interval=.01), daemon=True)
+        thread.start()
+        try:
+            with TemporaryDirectory() as temp, patch.object(observer, "DRAIN_SECONDS", .2):
+                path = Path(temp) / "receipts.jsonl"
+                before = time.monotonic()
+                observer.record(server.server_port, path, "companion")
+                self.assertLess(time.monotonic()-before, 1.5)
+                r = observer.report([json.loads(line) for line in path.read_text().splitlines()])
+                self.assertEqual(r["drain_status"], "deadline")
+                self.assertEqual(r["late_receipts_attributed"], 1)
+                self.assertEqual(r["accepted_ai_actions"], 1)
+                self.assertIsNone(r["accepted_ai_total_tokens"])
+                self.assertEqual(r["paid_actions_without_token_report"], 1)
+                self.assertEqual(r["opening_to_first_success_receipt_ms"]["samples"], 0)
+                self.assertNotIn("fixture", path.read_text())
+        finally:
+            stop.set()
+            server.shutdown()
+            server.server_close()
+        self.assertEqual(served, ["/health", "/events", "/decisions?limit=200", "/health"])
+
+    def test_capture_stops_before_next_scope_and_recycled_port_cannot_confirm_old_receipts(self):
+        sequence = [("combat_started", {"run_id": "same"}),
+                    ("combat_ended", {"run_id": "same"}),
+                    ("decision_made", {"id": 2, "source": "agent_loop", "action": "end_turn",
+                                       "requests_spent": 1, "total_tokens": 10}),
+                    ("combat_started", {"run_id": "same"}),
+                    ("decision_made", {"id": 3, "source": "agent_loop", "action": "play_card",
+                                       "requests_spent": 9, "total_tokens": 100})]
+
+        class Reply(io.BytesIO):
+            status = 200
+            def getheader(self, name, default=""):
+                return "text/event-stream"
+        class Connection:
+            def __init__(self, host, port, timeout):
+                pass
+            def request(self, method, path, headers=None):
+                self.path = path
+            def getresponse(self):
+                content = "".join("data: " + json.dumps({"event_id": i, "type": k, "data": data}) + "\n\n"
+                                  for i, (k, data) in enumerate(sequence, 1))
+                return Reply(content.encode())
+            def close(self):
+                pass
+
+        first = {"instance_role": "companion", "process_id": 4, "session_requests": 10}
+        rows = [{"id": 2, "source": "agent_loop", "action": "end_turn", "run_id": "same"}]
+        for pid, expected in [(4, 1), (5, 0)]:
+            with self.subTest(pid=pid), TemporaryDirectory() as tmp, \
+                 patch.object(observer, "health", side_effect=[first, {**first, "process_id": pid}]), \
+                 patch.object(observer, "decisions", return_value=rows), \
+                 patch.object(observer, "HTTPConnection", Connection):
+                path = Path(tmp) / "one.jsonl"
+                observer.record(8234, path, "companion")
+                r = observer.report([json.loads(l) for l in path.read_text().splitlines()])
+                self.assertEqual(r["drain_status"], "next_scope")
+                self.assertEqual(r["late_receipts_observed"], 1)
+                self.assertEqual(r["late_receipts_attributed"], expected)
+                self.assertEqual(r["accepted_ai_actions"], expected)
+                self.assertEqual(r["drain_lookup_available"], bool(expected))
+
+    def test_v1_trace_remains_readable_without_fabricating_drain_coverage(self):
+        r = observer.report([{**start(), "schema": observer.OLD_SCHEMA},
+                             ev(1, "combat_started"), opening(2), act(3, 1), ev(4, "combat_ended"), end()])
+        self.assertEqual(r["opening_to_first_success_receipt_ms"]["p50"], 1)
+        self.assertIsNone(r["drain_status"])
+        self.assertIsNone(r["drain_lookup_available"])
 
     def test_real_cli_io_shape_and_local_gets_only(self):
         raw = [("stream_ready", {"in_combat": False}),

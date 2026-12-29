@@ -2145,8 +2145,11 @@ internal static partial class AgentLoopTests
             return Task.FromResult(AvailableActionsJson);
         }
 
+        public int ActionSnapshotReads { get; private set; }
+
         public Task<string> GetActionSnapshotJsonAsync(CancellationToken cancellationToken)
         {
+            ActionSnapshotReads++;
             if (ActionSnapshots.Count > 0)
             {
                 return Task.FromResult(ActionSnapshots.Dequeue());

@@ -6,7 +6,8 @@ namespace STS2AIAgent.Agent;
 
 internal sealed partial class AgentLoop
 {
-    // An empty action means fallback, not an empty receipt: Jev has already spent the request.
+    // An undecided answer can fall back. A stopped co-op step already has a final receipt
+    // for this decision, even when the game changed before any action could be dispatched.
     private async Task<AgentTurnResult> TryDecideWithJevAsync(
         IActionDecider decider, StrategyStore store, CancellationToken cancellationToken,
         Action<string>? checkState, Action<string>? reportPhase = null, Action<double?>? observeDecider = null)
@@ -30,9 +31,9 @@ internal sealed partial class AgentLoop
         string? accepted = null;
         string? response = null;
         var strategyUpdatedAt = store.Current.UpdatedAt;
-        AgentTurnResult Receipt(string? error = null) => new()
+        AgentTurnResult Receipt(string? error = null, string? stop = null) => new()
         {
-            Error = error,
+            Error = error, PlanStopReason = stop, WaitingForGame = stop != null,
             Acted = accepted, ActResultJson = response, ExecutedUnsettled = accepted != null,
             Reasoning = decision.Reason, Usage = decision.Usage, RequestsSpent = decision.RequestsSpent,
             Confidence = accepted != null ? decision.Confidence : null,
@@ -50,8 +51,22 @@ internal sealed partial class AgentLoop
                 || confidence < threshold || confidence > 1 || confidence < 0)
                 return Receipt();
 
+            var arguments = decision.ToActArgumentsJson();
+            if (_teamContext != null && decision.Action == "play_card")
+            {
+                // Bind slot -> cid and target identity to the exact frame Jev saw. Neither
+                // the earlier readiness probe nor a read after inference can identify its pick.
+                using var frame = ParseArgs(snapshot);
+                var baseline = ReadSnapshotPart(frame, "state", JsonValueKind.Object).GetRawText();
+                var coop = CoopTurnPlan.Create(baseline, arguments, ref _coopRound, TeamFocus);
+                if (coop == null) return Receipt(stop: TurnPlanStopReasons.ScreenChanged);
+                if (coop.CheckFrame(baseline) is { } stop) return Receipt(stop: stop);
+                return await ContinuePlanAsync(Receipt(), arguments, baseline, cancellationToken,
+                    checkState, reportPhase, coop, jev: decision);
+            }
+
             reportPhase?.Invoke(PlayPhases.ExecutingAction);
-            var outcome = await ExecuteActAsync(decision.ToActArgumentsJson(), cancellationToken, checkState,
+            var outcome = await ExecuteActAsync(arguments, cancellationToken, checkState,
                 (action, result) => { accepted = action; response = result; });
             if (outcome.Error != null) return Receipt();
             return new AgentTurnResult
@@ -68,13 +83,14 @@ internal sealed partial class AgentLoop
         {
             return WaitForCombat(Receipt());
         }
+        catch (AgentTurnCanceledException) { throw; } // Keep the executor's accepted-action receipt.
         catch (OperationCanceledException ex) when (cancellationToken.IsCancellationRequested)
         {
             throw new AgentTurnCanceledException(Receipt(), ex, cancellationToken);
         }
         catch (AutoPlayStoppedException ex)
         {
-            ex.Receipt = Receipt();
+            ex.Receipt ??= Receipt();
             throw;
         }
         catch (Exception ex)

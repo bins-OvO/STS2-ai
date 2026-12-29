@@ -281,7 +281,8 @@ internal sealed partial class AgentRuntime
             if (result.JevElapsedMilliseconds != null)
             {
                 if (result.Confidence != null) _jevAcceptedTurns++;
-                else _jevFallbackTurns++;
+                // A stale fast-path decision can stop before dispatch with zero LLM calls.
+                else if (result.PlanStopReason == null || result.ToolRounds > 0) _jevFallbackTurns++;
             }
 
             _lastJevChoice = choice.Length == 0 ? "-" : choice;

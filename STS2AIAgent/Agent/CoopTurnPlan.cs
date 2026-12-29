@@ -207,7 +207,7 @@ internal sealed class CoopTurnPlan(string baseline, CoopTurnPlan.Round round, Tu
     /// end-turn boundary, and never promote a card the model did not already budget for this turn.
     /// Updates the head of the queue, or returns true to read another settled frame before deciding.
     /// </summary>
-    public bool PrepareOrWait(List<PlanStep> remaining, string json, StepResolution resolved)
+    public bool PrepareOrWait(List<PlanStep> remaining, string json, StepResolution resolved, int maxPolls = MaxPolls)
     {
         _redirect = null;
         var step = remaining[0];
@@ -241,10 +241,10 @@ internal sealed class CoopTurnPlan(string baseline, CoopTurnPlan.Round round, Tu
             remaining[0] = step with { TargetIndex = choice.To, Reason = "Focus the Vulnerable target for more damage." };
             return false;
         }
-        if (!canWait || _polls >= MaxPolls) return false;
+        if (!canWait || _polls >= maxPolls) return false;
         round.WaitUsed = true;
         _firstPoll ??= Stopwatch.GetTimestamp();
-        if (Stopwatch.GetElapsedTime(_firstPoll.Value).TotalMilliseconds >= MaxPolls * PollMs) return false;
+        if (Stopwatch.GetElapsedTime(_firstPoll.Value).TotalMilliseconds >= maxPolls * PollMs) return false;
         _polls++;
         return true;
     }

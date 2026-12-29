@@ -227,7 +227,7 @@ internal sealed partial class AgentLoop
         {
             reportPhase?.Invoke(PlayPhases.AskingJev);
             pending = await TryDecideWithJevAsync(decider, store, cancellationToken, checkState, reportPhase, observeDecider);
-            if (pending.Acted != null || pending.Error != null || pending.WaitingForCombat)
+            if (pending.Acted != null || pending.Error != null || pending.WaitingForCombat || pending.PlanStopReason != null)
             {
                 return pending;
             }
@@ -790,7 +790,8 @@ internal sealed partial class AgentLoop
         bool requireSandpitEscape = false,
         bool stopPlanOnPending = false,
         bool isChat = false,
-        Action<string>? validatePlan = null)
+        Action<string>? validatePlan = null,
+        string? checkedSnapshot = null)
     {
         string? acceptedAction = null;
         string? acceptedResponse = null;
@@ -807,7 +808,7 @@ internal sealed partial class AgentLoop
             // reads, each rebuilding the whole state on the game thread, and the game can advance
             // between two of them -- which is how the validator could judge an index against a
             // payload the legality check never saw.
-            var snapshotJson = await _bridge.GetActionSnapshotJsonAsync(cancellationToken);
+            var snapshotJson = checkedSnapshot ?? await _bridge.GetActionSnapshotJsonAsync(cancellationToken);
             if (_settings().NonCombatOnlyEnabled && NonCombatOnlyPolicy.IsCombatSnapshot(snapshotJson))
             {
                 throw new NonCombatOnlyYieldException();
@@ -816,7 +817,7 @@ internal sealed partial class AgentLoop
             var state = ReadSnapshotPart(snapshot, "state", JsonValueKind.Object);
             var descriptors = ReadSnapshotPart(snapshot, "available_actions", JsonValueKind.Array);
             var compactJson = state.GetRawText();
-            checkState?.Invoke(compactJson);
+            if (checkedSnapshot == null) checkState?.Invoke(compactJson);
             validatePlan?.Invoke(compactJson);
             var actionsJson = descriptors.GetRawText();
             var legal = ReadActionNames(state);

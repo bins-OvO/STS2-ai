@@ -55,6 +55,12 @@ internal static class ExperienceTestCatalog
         yield return ("Experience.TeamReplies.Interruptions", AgentLoopTests.TeamReplies_Interruptions);
         yield return ("Experience.TeamReplies.ProductionTransportWhilePending", AgentLoopTests.TeamReplies_ProductionTransportWhilePending);
         yield return ("Experience.TeamReplies.ProductionTransportRetryAndCancellation", AgentLoopTests.TeamReplies_ProductionTransportRetryAndCancellation);
+        yield return ("Experience.Coop.JevPinsTheDecisionCard", AgentLoopTests.Coop_JevPinsTheDecisionCard);
+        yield return ("Experience.Coop.JevTargetRace", AgentLoopTests.Coop_JevTargetRace);
+        yield return ("Experience.Coop.JevObservedSupport", AgentLoopTests.Coop_JevObservedSupport);
+        yield return ("Experience.Coop.JevFreshGateAndSignals", AgentLoopTests.Coop_JevFreshGateAndSignals);
+        yield return ("Experience.Coop.JevBoundedWaitAndCost", AgentLoopTests.Coop_JevBoundedWaitAndCost);
+        yield return ("Experience.Coop.JevNoReplayAndFallback", AgentLoopTests.Coop_JevNoReplayAndFallback);
         yield return ("Experience.Coop.SetupBeforeStrike", AgentLoopTests.Coop_SetupBeforeStrike);
         yield return ("Experience.Coop.HumanBuffAndIndependentBlock", AgentLoopTests.Coop_HumanBuffAndIndependentBlock);
         yield return ("Experience.Coop.HoldBoundAndEarlyRelease", AgentLoopTests.Coop_HoldBoundAndEarlyRelease);

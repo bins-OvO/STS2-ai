@@ -37,7 +37,8 @@ internal sealed partial class AgentLoop
         CancellationToken token,
         Action<string>? checkState,
         Action<string>? reportPhase,
-        CoopTurnPlan? coop = null)
+        CoopTurnPlan? coop = null,
+        ExecutionDecision? jev = null)
     {
         var plan = coop?.Plan ?? TurnPlanPolicy.Parse(argumentsJson);
         if (coop == null && (plan.Then.Count == 0 || string.IsNullOrWhiteSpace(first.Acted)))
@@ -57,7 +58,14 @@ internal sealed partial class AgentLoop
 
         AgentTurnResult Receipt(string stop) => new()
         {
-            AssistantText = first.AssistantText, Reasoning = first.Reasoning ?? steps.FirstOrDefault()?.Reason,
+            AssistantText = first.AssistantText,
+            Reasoning = jev != null
+                ? steps.FirstOrDefault()?.Reason ?? first.Reasoning
+                : first.Reasoning ?? steps.FirstOrDefault()?.Reason,
+            Confidence = lastAction != null ? jev?.Confidence : null,
+            Probabilities = lastAction != null ? jev?.Probabilities : null,
+            JevElapsedMilliseconds = first.JevElapsedMilliseconds, DangerScore = first.DangerScore,
+            OfferedOptionIds = first.OfferedOptionIds, StrategyUpdatedAt = first.StrategyUpdatedAt,
             WaitingForGame = lastAction == null && stop is TurnPlanStopReasons.TargetGone or TurnPlanStopReasons.TacticalChanged or TurnPlanStopReasons.TurnChanged
                 or TurnPlanStopReasons.ScreenChanged or TurnPlanStopReasons.Unsettled or TurnPlanStopReasons.PlayerInstruction,
             Acted = lastAction, ActResultJson = lastResult, StateFingerprint = lastFingerprint,
@@ -66,7 +74,9 @@ internal sealed partial class AgentLoop
             PlanSteps = steps, PlanStopReason = stop, TurnId = turnId, PlanSize = Math.Max(plan.Then.Count + 1, steps.Count)
         };
 
-        if (!_settings().TurnPlansEnabled)
+        // Jev submits exactly one card. Its safety checks still apply with turn planning off.
+        var tactics = _settings().TurnPlansEnabled;
+        if (jev == null && !tactics)
         {
             return Receipt(TurnPlanStopReasons.Disabled);
         }
@@ -86,11 +96,26 @@ internal sealed partial class AgentLoop
             while (remaining.Count > 0)
             {
                 token.ThrowIfCancellationRequested();
-                // Wait (bounded) for the previous card to finish resolving. Reading at once caught the
-                // frame mid-animation, whose available_actions briefly lacks play_card, and every live
-                // plan stopped after its first step as an illegal action (observed 2026-10-29).
-                var ready = await _bridge.WaitUntilActionableWithStateAsync(PlanStepSettleBudget, token);
-                var current = ready.CompactJson;
+                string? checkedSnapshot = null;
+                string current;
+                var actionable = true;
+                if (jev != null)
+                {
+                    // Reuse the ordinary pre-act read, including its action descriptors. No
+                    // second settle wait or extra game-thread read for an immediate Jev play.
+                    checkedSnapshot = await _bridge.GetActionSnapshotJsonAsync(token);
+                    using var frame = ParseArgs(checkedSnapshot);
+                    current = ReadSnapshotPart(frame, "state", JsonValueKind.Object).GetRawText();
+                }
+                else
+                {
+                    // Wait (bounded) for the previous card to finish resolving. Reading at once caught the
+                    // frame mid-animation, whose available_actions briefly lacks play_card, and every live
+                    // plan stopped after its first step as an illegal action (observed 2026-10-29).
+                    var ready = await _bridge.WaitUntilActionableWithStateAsync(PlanStepSettleBudget, token);
+                    current = ready.CompactJson;
+                    actionable = ready.Actionable;
+                }
                 checkState?.Invoke(current);
                 if (_peekPlayInstruction?.Invoke(current) != null)
                 {
@@ -105,7 +130,7 @@ internal sealed partial class AgentLoop
                     break;
                 }
 
-                if (!ready.Actionable)
+                if (!actionable)
                 {
                     stop = TurnPlanStopReasons.Unsettled;
                     break;
@@ -127,7 +152,8 @@ internal sealed partial class AgentLoop
                 if (coop != null)
                 {
                     if (coop.Blocked(step, resolved, current) is { } stopReason) return Receipt(stopReason);
-                    if (coop.PrepareOrWait(remaining, current, resolved))
+                    if (tactics && coop.PrepareOrWait(remaining, current, resolved,
+                        maxPolls: jev == null ? CoopTurnPlan.MaxPolls : 1))
                     {
                         reportPhase?.Invoke(PlayPhases.WaitingForGame);
                         await Task.Delay(CoopTurnPlan.PollMs, token);
@@ -160,7 +186,8 @@ internal sealed partial class AgentLoop
                     lastAction = action;
                     lastResult = response;
                     lastUnsettled = true;
-                }, stopPlanOnPending: true, validatePlan: coop?.Guard(step with { TargetIndex = resolved.TargetIndex }));
+                }, stopPlanOnPending: true, validatePlan: coop?.Guard(step with { TargetIndex = resolved.TargetIndex }),
+                    checkedSnapshot: checkedSnapshot);
                 if (outcome.Error != null)
                 {
                     if (accepted != null)
@@ -194,7 +221,7 @@ internal sealed partial class AgentLoop
                 }
             }
 
-            if (stop == TurnPlanStopReasons.Completed
+            if (jev == null && stop == TurnPlanStopReasons.Completed
                 && !lastUnsettled
                 && !string.Equals(lastAction, "end_turn", StringComparison.OrdinalIgnoreCase)
                 && _settings().AutopilotEnabled

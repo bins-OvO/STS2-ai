@@ -115,6 +115,11 @@ internal static class SessionControlContractTests
         var router = AgentSourceFixture.Read("STS2AIAgent/Server/Router.cs");
         Assert.Contains("\"/diagnostics\"", router, StringComparison.Ordinal);
         Assert.Contains("AgentRuntime.Instance.ExportDiagnostics()", router, StringComparison.Ordinal);
+        var route = router[router.IndexOf("\"/diagnostics\"", StringComparison.Ordinal)..];
+        var local = route.IndexOf("if (!request.IsLocal)", StringComparison.Ordinal);
+        var trace = route.IndexOf("AgentRuntime.Instance.ExportCoopTrace()", StringComparison.Ordinal);
+        Assert.True(local >= 0 && trace > local, "The co-op trace must share the original loopback check.");
+        Assert.Contains("request.GetQueryValue(\"coop\")", route, StringComparison.Ordinal);
         Assert.Contains("text/plain; charset=utf-8", router, StringComparison.Ordinal);
         Assert.Contains("local_only", router, StringComparison.Ordinal);
     }

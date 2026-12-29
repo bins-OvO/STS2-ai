@@ -1,7 +1,7 @@
 using System.Diagnostics;
-using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using STS2AIAgent.Game;
 
 namespace STS2AIAgent.Agent;
 
@@ -21,18 +21,15 @@ internal sealed class CoopDiagnostics
     // Object lifetimes distinguish replays of the very same seed. Never persist the seed, player
     // IDs, or object hashes. A missing binding stays missing, never a shared "unknown" run.
     internal sealed record Scope(long Run, long Battle);
-    private sealed record Serial(long Value);
-    private static readonly ConditionalWeakTable<object, Serial> Ids = new();
-    private static long _nextId;
-    private static long Id(object key) => Ids.GetValue(key, static _ => new Serial(Interlocked.Increment(ref _nextId))).Value;
+    private static readonly CombatInstanceIds Ids = new();
     internal static Scope? Identify(object? run, object? battle) =>
-        run == null || battle == null ? null : new Scope(Id(run), Id(battle));
+        run == null || battle == null ? null : new Scope(Ids.For(run), Ids.For(battle));
 
     internal sealed record View(bool settled, int? strength = null, long? enemy = null, int? hp = null,
         int? block = null, bool? alive = null, int? vulnerable = null, int? after_block = null,
         bool? kills = null, string? card = null);
     private sealed record Row(long seq, long us, long? run, long? battle, int? turn, long decision,
-        string source, string kind, int? op, string? action, uint? cid, int? target, int? original,
+        string source, string kind, int? op, int? step, string? action, uint? cid, int? target, int? original,
         string? outcome, int? requests, View? view);
 
     // The clock and sequence are sampled under the same lock. Export serializes a snapshot outside it.
@@ -43,7 +40,10 @@ internal sealed class CoopDiagnostics
         {
             if (_rows.Count == Capacity) _rows.Dequeue();
             _rows.Enqueue(new Row(++_sequence, Stopwatch.GetElapsedTime(_origin).Ticks / 10, d.Key?.Run,
-                d.Key?.Battle, d.Turn, d.Id, d.Source, kind, op, action, cid, target, original, outcome, requests, view));
+                d.Key?.Battle, d.Turn, d.Id, d.Source, kind, op,
+                kind is "candidate" or "assignment" or "adjust" or "dedup" or "attempt" or "dispatch" or "guard"
+                    or "returned" or "receipt" or "aborted" or "wait" or "resume" ? d.Step : null,
+                action, cid, target >= 0 ? target : null, original >= 0 ? original : null, outcome, requests, view));
         }
     }
 
@@ -84,7 +84,8 @@ internal sealed class CoopDiagnostics
     internal sealed class Decision(CoopDiagnostics owner, Scope? key, int? turn, long id) : IDisposable
     {
         private readonly Decision? _previous = Current;
-        private int _nextOp;
+        private int _nextOp, _lastCandidateStep;
+        internal int Step { get; set; } = 1;
         internal Scope? Key => key;
         internal int? Turn => turn;
         internal long Id => id;
@@ -108,6 +109,9 @@ internal sealed class CoopDiagnostics
 
         internal void Candidate(PlanStep step, string json)
         {
+            // All support polls for this step share the same original decision frame.
+            if (_lastCandidateStep == Step) return;
+            _lastCandidateStep = Step;
             View? view = null;
             try
             {
@@ -136,7 +140,7 @@ internal sealed class CoopDiagnostics
     internal sealed class Operation(Decision decision, int op, string kind) : IDisposable
     {
         private bool _closed, _sent;
-        internal void Dispatch(string latest, Scope? scope, uint? cid, int? target)
+        internal void Dispatch(string latest, Scope? scope, uint? cid, int? target, bool blocked = false)
         {
             // Called only after the final lease checks. Diagnostics must not reject an action.
             View? view = null;
@@ -147,17 +151,44 @@ internal sealed class CoopDiagnostics
                     view = Project(doc.RootElement, cid, target);
             }
             catch (JsonException) { }
+            if (blocked)
+            {
+                decision.Emit("guard", op, cid: cid, target: target, outcome: "rejected", view: view);
+                return;
+            }
             _sent = true;
             decision.Emit("dispatch", op, cid: cid, target: target, outcome: view == null ? "scope_unknown" : "validated", view: view);
         }
         // Stamp the raw bridge return before parsing a potentially large action response.
         internal void Returned() => decision.Emit("returned", op);
 
+        internal void Classify(string action, string json)
+        {
+            // In particular an unknown response can have stable=false too. Only explicit
+            // pending is called pending. A mismatched action is never a confirmed success.
+            var outcome = "outcome_unknown";
+            try
+            {
+                using var doc = JsonDocument.Parse(json);
+                var r = doc.RootElement;
+                if (Text(r, "action") == action)
+                    outcome = Text(r, "status") switch
+                    {
+                        "completed" when Flag(r, "stable") == true => "completed",
+                        "pending" => "pending",
+                        _ => "outcome_unknown"
+                    };
+            }
+            catch (JsonException) { }
+            End(outcome);
+        }
+
         internal void End(string outcome)
         {
             if (_closed) return;
             _closed = true;
             decision.Emit(kind switch { "request" => "response", "wait" => "resume", _ => "receipt" }, op, outcome: outcome);
+            if (kind == "attempt") decision.Step++;
         }
         public void Dispose()
         {
@@ -166,6 +197,7 @@ internal sealed class CoopDiagnostics
                 // A throw is not a response. In particular do not manufacture a receipt timestamp.
                 decision.Emit("aborted", op, outcome: _sent ? "outcome_unknown" : "not_dispatched");
                 _closed = true;
+                decision.Step++;
             }
             else if (!_closed) End("interrupted");
         }
@@ -186,8 +218,9 @@ internal sealed class CoopDiagnostics
         if (Field(obj, "powers").ValueKind != JsonValueKind.Array) return null;
         foreach (var p in Items(obj, "powers"))
         {
-            if (p.ValueKind != JsonValueKind.String || p.GetString() is not { } line || !line.StartsWith(key + " ", StringComparison.Ordinal)) continue;
-            return int.TryParse(line.Split([' ', ':'], 3)[1], out var value) ? value : null;
+            if (p.ValueKind != JsonValueKind.String || p.GetString() is not { } line) continue;
+            var parts = line.Split([' ', ':'], 3);
+            if (parts[0] == key) return parts.Length > 1 && int.TryParse(parts[1], out var value) ? value : null;
         }
         return 0;
     }
@@ -198,7 +231,7 @@ internal sealed class CoopDiagnostics
         if (Flag(Field(combat, "action_readiness"), "actions_settled") != true) return new(false);
         var card = Items(combat, "hand").FirstOrDefault(c => cid != null &&
             Field(c, "cid") is { ValueKind: JsonValueKind.Number } n && n.TryGetUInt32(out var id) && id == cid);
-        var enemyTarget = target != null && Text(card, "target") is "enemy" or "enemies" or "anyenemy";
+        var enemyTarget = target != null && Text(card, "target")?.ToLowerInvariant() is "enemy" or "enemies" or "anyenemy";
         var enemy = enemyTarget ? Items(combat, "enemies").FirstOrDefault(e => Number(e, "i") == target) : default;
         var vs = enemyTarget ? Items(card, "vs").FirstOrDefault(e => Number(e, "enemy") == target) : default;
         var name = Text(card, "card_id");

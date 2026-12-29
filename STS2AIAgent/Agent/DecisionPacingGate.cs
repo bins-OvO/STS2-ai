@@ -62,7 +62,9 @@ internal sealed class DecisionPacingGate
 
         if (remaining > TimeSpan.Zero)
         {
+            using var measured = CoopDiagnostics.Current?.Start("wait", "pacing");
             await _delay(remaining, cancellationToken);
+            measured?.End("elapsed");
         }
 
         cancellationToken.ThrowIfCancellationRequested();

@@ -113,7 +113,9 @@ internal sealed partial class AgentLoop
                     // Wait (bounded) for the previous card to finish resolving. Reading at once caught the
                     // frame mid-animation, whose available_actions briefly lacks play_card, and every live
                     // plan stopped after its first step as an illegal action (observed 2026-10-29).
+                    using var settle = CoopDiagnostics.Current?.Start("wait", "settle");
                     var ready = await _bridge.WaitUntilActionableWithStateAsync(PlanStepSettleBudget, token);
+                    settle?.End(ready.Actionable ? "ready" : "timeout");
                     current = ready.CompactJson;
                     actionable = ready.Actionable;
                 }
@@ -234,7 +236,9 @@ internal sealed partial class AgentLoop
                 && !_settings().NonCombatOnlyEnabled)
             {
                 token.ThrowIfCancellationRequested();
+                using var tail = CoopDiagnostics.Current?.Start("wait", "settle");
                 var afterPlan = await _bridge.WaitUntilActionableWithStateAsync(PlanStepSettleBudget, token);
+                tail?.End(afterPlan.Actionable ? "ready" : "timeout");
                 checkState?.Invoke(afterPlan.CompactJson);
                 if (coop?.CheckFrame(afterPlan.CompactJson) is { } tailStop) return Receipt(tailStop);
                 if (afterPlan.Actionable && _peekPlayInstruction?.Invoke(afterPlan.CompactJson) == null)

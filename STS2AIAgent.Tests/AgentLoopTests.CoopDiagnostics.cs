@@ -61,6 +61,8 @@ internal static partial class AgentLoopTests
         Assert.False(trace.Export().Contains("private-"));
         Assert.Equal(2, rows.Where(r => EventKind(r) == "dispatch").Select(r => r.GetProperty("op").GetInt32()).Distinct().Count());
         Assert.Equal(1, rows.Count(r => EventKind(r) == "request"));
+        Assert.Equal(2, rows.Count(r => EventKind(r) == "wait" && r.GetProperty("outcome").GetString() == "settle"));
+        Assert.Equal(2, rows.Last(r => EventKind(r) == "receipt").GetProperty("step").GetInt32());
         Assert.Equal("model", rows.Single(r => EventKind(r) == "request").GetProperty("source").GetString());
         Assert.Equal(2, rows.Last(r => EventKind(r) == "dispatch").GetProperty("view").GetProperty("strength").GetInt32());
         settings.AutopilotEnabled = true;
@@ -81,6 +83,7 @@ internal static partial class AgentLoopTests
         await loop.PlayOnceAsync(CancellationToken.None);
         Assert.False(TraceRows(trace).Any(r => EventKind(r) == "dispatch"));
         Assert.Equal("target_gone", TraceRows(trace).Last().GetProperty("outcome").GetString());
+        Assert.Equal(999, TraceRows(trace).Single(r => EventKind(r) == "guard").GetProperty("view").GetProperty("enemy").GetInt32());
         bridge.AtDispatchStateJson = null;
         bridge.ActResultJson = """{"action":"play_card","status":"pending","stable":false,"message":"private-detail"}""";
         await loop.PlayOnceAsync(CancellationToken.None);

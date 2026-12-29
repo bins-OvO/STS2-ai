@@ -309,5 +309,191 @@ class CoopWindowReportTests(unittest.TestCase):
         self.assertEqual(calls[:3], [("GET", "/health"), ("GET", "/events"), ("GET", "/health")])
         self.assertTrue(all(v[0] == "GET" for v in calls))
 
+
+class CoopTraceReplayTests(unittest.TestCase):
+    """All microsecond values are synthetic. No game, provider or real timing assumptions."""
+    @staticmethod
+    def row(seq, kind, op=None, **extra):
+        base = dict(seq=seq, us=seq * 1000, run=1, battle=2, turn=3, decision=4,
+                    source="jev", kind=kind)
+        if op is not None:
+            base["op"] = op
+        return dict(base, **extra)
+
+    @staticmethod
+    def doc(rows, dropped=0):
+        return dict(schema=observer.TRACE_SCHEMA, session="a" * 32, dropped=dropped,
+                    last=max((r["seq"] for r in rows), default=dropped), events=rows)
+
+    def example(self):
+        e = self.row
+        return [e(1, "begin", outcome="ready"), e(2, "request", 1, outcome="jev"),
+                e(3, "response", 1, outcome="returned"), e(4, "wait", 2, outcome="possible_support"),
+                e(5, "resume", 2, outcome="elapsed"), e(6, "adjust", outcome="vulnerable", original=0, target=1),
+                e(7, "attempt", 3, action="play_card", cid=11, target=1),
+                e(8, "dispatch", 3, cid=11, target=1, outcome="validated",
+                  view={"settled": True, "enemy": 104, "vulnerable": 2, "after_block": 9}),
+                e(9, "returned", 3), e(10, "receipt", 3, outcome="completed"),
+                e(11, "finish", outcome="completed", requests=1)]
+
+    def test_duplicate_reordered_and_late(self):
+        rows = self.example()
+        rows[9], rows[10] = dict(rows[10], seq=10, us=10000), dict(rows[9], seq=11, us=11000)
+        rows += [rows[7], dict(rows[10], seq=12, us=12000)]
+        r = observer.replay(self.doc(rows[::-1]))
+        self.assertEqual(r["counts"]["duplicate_events"], 1)
+        self.assertEqual(r["counts"]["duplicate_receipts"], 1)
+        self.assertEqual(r["counts"]["late_receipts"], 1)
+        self.assertEqual(r["timings_ms"]["dispatch_to_receipt"], dict(samples=1, p50=1, p95=1))
+        self.assertEqual(r["timings_ms"]["support_wait"]["samples"], 1)
+        self.assertEqual(r["timings_ms"]["jev"]["samples"], 1)
+        self.assertEqual(r["timeline"][0]["requests"], 1)
+        self.assertIsNone(r["first_token_ms"])
+        self.assertIsNone(r["network_only_ms"])
+        self.assertIsNone(r["opening_to_first_success_receipt_ms"])
+        self.assertIsNone(r["required_human_coordination_commands_observed"])
+
+    def test_concurrent_runs_same_turn_decision_and_operation(self):
+        rows = []
+        for e in self.example():
+            for i in (0, 1):
+                rows.append(dict(e, seq=e["seq"]*2-1+i, us=e["us"]*2+i*100, run=i+1))
+        r = observer.replay(self.doc(rows[::-1]), 0)
+        self.assertEqual(len(r["timeline"]), 2)
+        self.assertEqual(r["timings_ms"]["dispatch_to_receipt"], dict(samples=2, p50=2, p95=2))
+        self.assertEqual(r["required_human_coordination_commands_observed"], 0)
+
+    def test_never_join_another_receipt_or_unknown_scope(self):
+        for key, val in (("run", 2), ("battle", 8), ("turn", 4), ("decision", 9), ("op", 99), ("source", "local")):
+            with self.subTest(key=key):
+                rows = self.example()
+                rows[9][key] = val
+                r = observer.replay(self.doc(rows))
+                self.assertEqual(r["timings_ms"]["dispatch_to_receipt"]["samples"], 0)
+                self.assertEqual(r["counts"]["unmatched_receipts"], 1)
+        for key in ("run", "turn", "battle"):
+            rows = self.example()
+            for row in rows:
+                del row[key]
+            r = observer.replay(self.doc(rows))
+            self.assertEqual(r["counts"]["unknown_scope"], 1)
+            self.assertEqual(r["timings_ms"]["dispatch_to_receipt"]["samples"], 0)
+
+    def test_snapshot_dropped_gaps_unknown_and_rejected(self):
+        rows = self.example()[6:9]
+        r = observer.replay(self.doc(rows, 5))
+        self.assertEqual((r["dropped"], r["missing_events"]), (5, 1))
+        self.assertEqual(r["counts"]["missing_receipts"], 1)
+        self.assertIsNone(r["timeline"][0]["decision_ms"])
+        self.assertIsNone(r["timeline"][0]["requests"])
+        self.assertIsNone(r["timings_ms"]["dispatch_to_receipt"]["p50"])
+        self.assertIn("未录到", observer.render_replay(observer.replay(self.doc([]))))
+        rows = self.example()
+        rows.pop(7)
+        rows[8]["outcome"] = "rejected"
+        r = observer.replay(self.doc(rows))
+        self.assertEqual(r["timeline"][0]["operations"][-1]["outcome"], "rejected")
+        self.assertEqual(r["timings_ms"]["dispatch_to_receipt"]["samples"], 0)
+
+    def test_identity_conflicts_are_never_latency(self):
+        for change in ({"cid": 97}, {"target": 3}, {"outcome": "scope_unknown"}):
+            rows = self.example()
+            rows[7].update(change)
+            self.assertEqual(observer.replay(self.doc(rows))["timings_ms"]["dispatch_to_receipt"]["samples"], 0)
+        rows = self.example() + [self.row(12, "receipt", 3, outcome="rejected")]
+        self.assertEqual(observer.replay(self.doc(rows))["counts"]["unmatched_receipts"], 1)
+        for change in ({"us": 0}, {"session": "b"*32}, {"kind": "private"}, {"op": True}):
+            rows = self.example()
+            rows[7].update(change)
+            with self.assertRaises(ValueError):
+                observer.replay(self.doc(rows))
+        with self.assertRaises(ValueError):
+            observer.replay(self.doc(self.example() + [self.row(1, "begin", outcome="timeout")]))
+
+    def test_only_explicit_game_fields_survive_both_exports(self):
+        rows = self.example()
+        rows[0].update(chat="private", run_id="private", headers={"Authorization": "private"})
+        rows[7]["view"].update(hp="private", powers=["private"], card="private")
+        rows[1]["view"] = {"settled": False, "strength": 99, "vulnerable": 99}
+        r = observer.clean_trace(dict(self.doc(rows), raw_request="private"))
+        self.assertNotIn("private", json.dumps(r))
+        self.assertEqual(r["events"][1]["view"], {"settled": False})
+        with TemporaryDirectory() as tmp, patch.object(observer, "HTTPConnection", side_effect=AssertionError):
+            path = Path(tmp) / "diagnostic.txt"
+            path.write_text("private\n" + observer.TRACE_MARKER + json.dumps(self.doc(rows)) + "\n", encoding="utf-8-sig")
+            with patch("sys.stdout", new_callable=io.StringIO) as out:
+                observer.main(["replay", str(path), "--json"])
+            self.assertNotIn("private", out.getvalue())
+            self.assertEqual(json.loads(out.getvalue())["decisions_observed"], 1)
+            path.write_text('{"schema":', encoding="utf-8")
+            with self.assertRaises(ValueError):
+                observer.load_trace(path)
+            with patch.object(observer, "MAX_BYTES", 4), self.assertRaises(ValueError):
+                observer.load_trace(path)
+
+    def test_guard_rejection_not_a_dispatch_and_wait_types_separate(self):
+        for name, key in observer.WAIT_REASONS.items():
+            rows = self.example()
+            rows[3]["outcome"] = name
+            rows[7].update(kind="guard", outcome="rejected")
+            rows[9]["outcome"] = "rejected"
+            rows[10]["outcome"] = "tactical_changed"
+            r = observer.replay(self.doc(rows))
+            self.assertEqual(r["counts"]["guard_rejected"], 1)
+            self.assertEqual(r["timings_ms"][key]["samples"], 1)
+            self.assertEqual(r["timings_ms"]["support_wait"]["samples"], int(name == "possible_support"))
+            self.assertEqual(r["timings_ms"]["dispatch_to_receipt"]["samples"], 0)
+            self.assertEqual(r["reported_requests_subtotal"], 1)
+            self.assertEqual(r["slowest_decisions"][0]["decision"], 4)
+        rows = self.example()
+        rows[9]["step"] = 3
+        self.assertEqual(observer.replay(self.doc(rows))["counts"]["unmatched_receipts"], 1)
+
+    def test_loopback_export_replay_entry_point(self):
+        rows = self.example()
+        payload = dict(self.doc(rows), credentials="private")
+        calls = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                calls.append((self.command, self.path))
+                data = {"data": dict(service="sts2-ai-agent", instance_role="companion")} if self.path == "/health" else payload
+                body = json.dumps(data).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        with TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+            thread = Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            path = Path(tmp) / "run.json"
+            try:
+                with patch("sys.stdout", new_callable=io.StringIO):
+                    observer.main(["export", "--port", str(server.server_port), str(path)])
+                self.assertEqual(calls, [("GET", "/health"), ("GET", "/diagnostics?coop=1")])
+                self.assertNotIn("private", path.read_text())
+                with self.assertRaises(FileExistsError):
+                    observer.export_trace(server.server_port, path)
+            finally:
+                server.shutdown()
+                thread.join(2)
+            with patch("sys.stdout", new_callable=io.StringIO) as out:
+                observer.main(["replay", str(path)])
+            self.assertIn("vulnerable=2", out.getvalue())
+            self.assertIn("派发至返回", out.getvalue())
+            with patch("sys.stdout", new_callable=io.StringIO) as out:
+                observer.main(["replay", str(path), "--summary"])
+            self.assertIn("最慢决策", out.getvalue())
+            self.assertNotIn("cid=11", out.getvalue())
+            with patch("sys.stdout", new_callable=io.StringIO) as out:
+                observer.main(["replay", str(path), "--decision", "4"])
+            self.assertIn("cid=11", out.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()

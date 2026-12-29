@@ -661,11 +661,26 @@ def build_paths(
         },
         "/diagnostics": {
             "get": {
-                "summary": "Read the redacted diagnostics export (same text as the overlay's export button).",
+                "summary": "Read local redacted diagnostics or a bounded companion combat trace.",
+                "parameters": [parameter("coop", "query", {"type": "string", "enum": ["1"]},
+                                         "Return only the companion trace as JSON. Omit for overlay diagnostics text.")],
                 "responses": {
                     "200": {
                         "description": "The redacted diagnostics text (no API keys, Authorization headers, session tokens, or chat bodies).",
-                        "content": {"text/plain": {"schema": {"type": "string"}}},
+                        "content": {
+                            "text/plain": {"schema": {"type": "string"}},
+                            "application/json": {"schema": {
+                                "type": "object",
+                                "required": ["schema", "session", "dropped", "last", "events"],
+                                "properties": {
+                                    "schema": {"type": "string", "enum": ["sts2-coop-trace-v1"]},
+                                    "session": {"type": "string", "pattern": "^[0-9a-f]{32}$"},
+                                    "dropped": {"type": "integer", "minimum": 0},
+                                    "last": {"type": "integer", "minimum": 0},
+                                    "events": {"type": "array", "maxItems": 4096, "items": {"type": "object"}},
+                                },
+                            }},
+                        },
                     },
                     "default": error_response(),
                 },

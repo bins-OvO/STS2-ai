@@ -73,6 +73,7 @@ curl -s http://127.0.0.1:8080/state | jq .
 | `pause_pending` | 409 | 暂停尚未完成，需稍后重试 | 是 |
 | `internal_error` | 500 | 服务内部异常 | 否 |
 | `listener_error` | 500 | HTTP 监听循环本身抛异常（不是某个路由处理失败）。此时连接可能已经不健康，重试之前先用 `GET /health` 确认服务还在 | 是 |
+| `trace_unavailable` | 409 | 当前进程未启用联机战斗诊断。检查队友端口和启动时的 STS2_COOP_TRACE 设置 | 否 |
 | `local_only` | 403 | 该端点只接受本机（loopback）请求 | 否 |
 | `untrusted_origin` | 403 | 请求带有 `Origin` 头（来自网页）、`Sec-Fetch-Site` 为跨站（如网页内嵌的 `<img>`），或 `Host` 不是本机回环地址加本服务端口（DNS rebinding）；本机脚本和 MCP 客户端不会触发 | 否 |
 | `companion_session_required` | 403 | 需要有效的 AI 队友会话令牌（见下） | 否 |
@@ -1926,7 +1927,9 @@ Invoke-RestMethod -Uri 'http://127.0.0.1:8080/teammate/control' -Method POST -Co
 
 ## `GET /diagnostics`
 
-返回与覆盖层「导出诊断」按钮相同的脱敏诊断文本（`text/plain; charset=utf-8`）：mod 版本、实例角色、自动游玩状态、会话计数、最近事件、最近请求 ID 与掩码后的设置摘要。仅 loopback（非本机 403 `local_only`）。不含 API Key、Authorization 头、会话令牌，默认也不含对话或队伍聊天正文。用于不开窗口排查问题（一条 `curl http://127.0.0.1:8080/diagnostics` 即可）。
+仅本机队友进程可用 `GET /diagnostics?coop=1` 获取专用战斗记录（JSON，`sts2-coop-trace-v1`）。只读内存中最近 4096 条事件。未启用时返回 409 `trace_unavailable`。无参数文本在队友开启记录时追加最近 128 条事件。详见[导出、离线回放与计时边界](coop-window-checks.md)。
+
+无参数时返回与覆盖层「导出诊断」按钮相同的脱敏诊断文本（`text/plain; charset=utf-8`）：mod 版本、实例角色、自动游玩状态、会话计数、最近事件、最近请求 ID 与掩码后的设置摘要。仅 loopback（非本机 403 `local_only`）。不含 API Key、Authorization 头、会话令牌，默认也不含对话或队伍聊天正文。用于不开窗口排查问题（一条 `curl http://127.0.0.1:8080/diagnostics` 即可）。
 
 ## `GET /strategy` 与 `POST /strategy`
 

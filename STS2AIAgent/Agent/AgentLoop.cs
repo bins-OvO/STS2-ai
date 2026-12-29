@@ -883,7 +883,12 @@ internal sealed partial class AgentLoop
                 {
                     if (_settings().NonCombatOnlyEnabled && NonCombatOnlyPolicy.IsCombatSnapshot(latest))
                         throw new NonCombatOnlyYieldException();
-                    validatePlan?.Invoke(latest);
+                    try { validatePlan?.Invoke(latest); }
+                    catch
+                    {
+                        attempt?.Dispatch(latest, _bridge.CaptureTraceScope(), expectedCardCid, targetIndex, blocked: true);
+                        throw;
+                    }
                     if (action == "play_card" && expectedCardCid is { } expectedCid
                         && TurnPlanPolicy.FindCardIndex(latest, expectedCid) != cardIndex)
                         throw new ApiException(409, "invalid_target", "The card moved before dispatch; read state again.");
@@ -900,13 +905,12 @@ internal sealed partial class AgentLoop
                 return (null, result, null, false, bridgeError ?? "act failed");
             }
 
-            var pendingResult = ActIndexValidator.IsUnsettled(result);
-            attempt?.End(pendingResult ? "pending" : CoopTurnPlan.Confirmed(action, result) ? "completed" : "outcome_unknown");
+            attempt?.Classify(action, result);
             acceptedAction = action;
             acceptedResponse = result;
             onAccepted?.Invoke(action, result);
 
-            if (pendingResult)
+            if (ActIndexValidator.IsUnsettled(result))
             {
                 if (stopPlanOnPending || (args.RootElement.TryGetProperty("then", out var then)
                     && then.ValueKind == JsonValueKind.Array && then.GetArrayLength() > 0))

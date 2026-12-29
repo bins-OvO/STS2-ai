@@ -154,15 +154,16 @@ internal sealed class JevExecutionDecider : IActionDecider
 
                 deadline.Token.ThrowIfCancellationRequested();
                 attempts++;
+                using var measured = CoopDiagnostics.Current?.Start("request", "jev");
                 try
                 {
-                    using var measured = CoopDiagnostics.Current?.Start("request", "jev");
                     response = await _client.SystemOneAsync(request, deadline.Token);
                     measured?.End("returned");
                     break;
                 }
                 catch (JevException ex) when (attempts == 1 && ex.StatusCode == 429)
                 {
+                    measured?.End("rate_limited");
                     var seconds = ex.RetryAfterSeconds ?? JevClient.DefaultRetryAfterSeconds;
                     var backoff = JevClient.DefaultRetryDelay(seconds);
                     if (backoff >= _turnTimeout - started.Elapsed)
@@ -176,7 +177,9 @@ internal sealed class JevExecutionDecider : IActionDecider
                         };
                     }
 
+                    using var retry = CoopDiagnostics.Current?.Start("wait", "backoff");
                     await _delay(backoff, deadline.Token);
+                    retry?.End("elapsed");
                 }
             }
         }

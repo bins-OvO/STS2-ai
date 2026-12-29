@@ -2,7 +2,8 @@
 """Observe one local STS2 instance without making a move or calling a model.
 
 record only performs GET /health, GET /events and optional GET /decisions on 127.0.0.1. report is fully
-offline.  Keep the two layers separate: timing is measured on receipt, not a
+offline. export reads the companion ring via loopback GET /diagnostics?coop=1.
+replay is offline and never sends game commands. For the original observer only, timing is measured on receipt, not a
 claim about internal AI inference or the exact engine frame on which a buff landed.
 """
 from __future__ import annotations
@@ -131,7 +132,10 @@ def record(port, path, role):
     with path.open("x", encoding="utf-8", newline="\n") as out:
         def emit(item):
             item["ms"] = (time.monotonic_ns() - clock) // 1_000_000
-            print(json.dumps(item, separators=(",", ":")), file=out, flush=True)
+            line = json.dumps(item, separators=(",", ":"))
+            if out.tell() + len(line) + 1 > MAX_BYTES:
+                raise ValueError("recording reached the 4 MiB limit")
+            print(line, file=out, flush=True)
 
         emit({"kind": "begin", "schema": SCHEMA, "health": first})
         complete, in_combat, scope, combat_scope = False, False, None, None
@@ -398,6 +402,302 @@ def report(records, *, required_commands=None):
     }
 
 
+WAIT_REASONS = {"possible_support": "support_wait", "settle": "settle", "backoff": "backoff", "pacing": "pacing"}
+AI_TRACE = {"local", "model", "jev"}
+TRACE_SCHEMA = "sts2-coop-trace-v1"
+TRACE_MARKER = "STS2_COOP_TRACE_V1 "
+MAX_BYTES = 4 * 1024 * 1024
+TRACE_KINDS = set(("begin select instruction request response fallback wait resume candidate assignment "
+                   "adjust attempt guard dispatch returned receipt aborted dedup finish").split())
+TRACE_CODES = set(("ready timeout jev model vision returned interrupted canceled failed retry low_confidence "
+                   "unavailable possible_support settle backoff pacing rate_limited elapsed focus_fire target_announce setup vulnerable lethal "
+                   "scope_unknown validated not_dispatched no_action completed card_gone card_unplayable "
+                   "target_gone tactical_changed illegal_action screen_changed turn_changed new_cards took_damage "
+                   "enemies_changed intent_changed pending_choice unsettled rejected outcome_unknown "
+                   "player_instruction disabled pending").split())
+OP_KINDS = set("request response wait resume attempt guard dispatch returned receipt aborted".split())
+
+
+def clean_trace(doc):
+    """Allowlist at the file boundary too. An older /diagnostics returns unrelated human-readable text."""
+    if not isinstance(doc, dict) or doc.get("schema") != TRACE_SCHEMA:
+        raise ValueError("unsupported companion trace (need sts2-coop-trace-v1)")
+    session = doc.get("session")
+    if not isinstance(session, str) or len(session) != 32 or any(c not in "0123456789abcdef" for c in session):
+        raise ValueError("invalid recording session")
+    events = doc.get("events")
+    if not isinstance(events, list) or len(events) > 4096:
+        raise ValueError("missing or oversized event list")
+    if not all(uint(doc.get(k)) and doc[k] < 2**63 for k in ("last", "dropped")) or doc["last"] < doc["dropped"]:
+        raise ValueError("invalid ring bounds")
+    safe = []
+    for e in events:
+        if not isinstance(e, dict) or e.get("session", session) != session:
+            raise ValueError("mixed recording sessions")
+        row = {k: e[k] for k in ("seq", "us", "run", "battle", "turn", "decision", "op", "step",
+                                  "requests", "cid", "target", "original") if k in e}
+        if (not all(uint(v) and v < 2**63 for v in row.values())
+                or not doc["dropped"] < row.get("seq", 0) <= doc["last"]
+                or not row.get("decision") or "us" not in row
+                or any(k in row and not row[k] for k in ("run", "battle", "op", "step"))):
+            raise ValueError("invalid event identity or clock")
+        for k, values in (("kind", TRACE_KINDS), ("source", AI_TRACE), ("action", COMBAT | {"other"}),
+                          ("outcome", TRACE_CODES)):
+            if k not in e and k in ("action", "outcome"):
+                continue
+            if not isinstance(e.get(k), str) or e[k] not in values:
+                raise ValueError("unexpected trace code")
+            row[k] = e[k]
+        if (row["kind"] in OP_KINDS) != ("op" in row):
+            raise ValueError("missing or misplaced operation id")
+        if "view" in e:
+            v = e["view"]
+            if not isinstance(v, dict) or type(v.get("settled")) is not bool:
+                raise ValueError("invalid public view")
+            view = {"settled": v["settled"]}
+            if v["settled"]:
+                for key in ("strength", "vulnerable", "enemy", "hp", "block", "after_block"):
+                    if key in v and type(v[key]) is int and abs(v[key]) < 2**63:
+                        view[key] = v[key]
+                for key in ("kills", "alive"):
+                    if type(v.get(key)) is bool:
+                        view[key] = v[key]
+                if v.get("card") in ("STRIKE", "BASH", "INFLAME", "DEFEND", "other"):
+                    view["card"] = v["card"]
+            row["view"] = view
+        safe.append(row)
+    return {"schema": TRACE_SCHEMA, "session": session, "dropped": doc["dropped"],
+            "last": doc["last"], "events": safe}
+
+
+def export_trace(port, path):
+    """A single backfill from the companion's ring. No subscriptions, writes to the game or retries."""
+    if health(port).get("instance_role") != "companion":
+        raise ValueError("expected companion instance, check the port")
+    c = HTTPConnection("127.0.0.1", port, timeout=5)
+    try:
+        c.request("GET", "/diagnostics?coop=1")
+        r = c.getresponse()
+        if r.status != 200 or r.getheader("Content-Type", "").split(";")[0] != "application/json":
+            raise ValueError(f"companion trace unavailable (HTTP {r.status}), check mod version and STS2_COOP_TRACE")
+        raw = r.read(MAX_BYTES + 1)
+        if len(raw) > MAX_BYTES:
+            raise ValueError("trace too large")
+        data = clean_trace(json.loads(raw))
+    finally:
+        c.close()
+    payload = json.dumps(data, separators=(",", ":")).encode("ascii")
+    if len(payload) > MAX_BYTES:
+        raise ValueError("trace too large")
+    with path.open("xb") as out:
+        out.write(payload)
+    return data
+
+
+def load_trace(path):
+    with path.open("rb") as src:
+        raw = src.read(MAX_BYTES + 1)
+    if len(raw) > MAX_BYTES:
+        raise ValueError("trace too large")
+    text = raw.decode("utf-8-sig")
+    lines = [s[len(TRACE_MARKER):] for s in text.splitlines() if s.startswith(TRACE_MARKER)]
+    if len(lines) > 1:
+        raise ValueError("multiple exports; replay one session at a time")
+    try:
+        return json.loads(lines[0] if lines else text)
+    except json.JSONDecodeError:
+        raise ValueError("missing or truncated trace; use export or a complete diagnostics copy") from None
+
+
+def _duration(start, end):
+    if start and end and start["seq"] < end["seq"] and start["us"] <= end["us"]:
+        return (end["us"] - start["us"]) / 1000
+    return None
+
+
+def _stats(samples):
+    return {"samples": len(samples), "p50": percentile(samples, .5), "p95": percentile(samples, .95)}
+
+
+def _operation(rows, scoped, counts, samples, finish):
+    """Match only within (session,run,battle,turn,decision,op). Never pair by proximity or action name."""
+    parts = {}
+    bad = False
+    for row in rows:
+        kind = row["kind"]
+        if kind in parts:
+            if kind == "receipt" and parts[kind].get("outcome") == row.get("outcome"):
+                counts["duplicate_receipts"] += 1
+                continue
+            bad = True
+        parts[kind] = row
+    first = rows[0]
+    line = {"op": first["op"], "source": first["source"], "kind": first["kind"]}
+    line["step"] = first.get("step")
+    if len({(e["source"], e.get("step")) for e in rows}) != 1:
+        bad = True
+    if first["kind"] in ("wait", "request"):
+        is_wait = first["kind"] == "wait"
+        end = parts.get("resume" if is_wait else "response")
+        name = WAIT_REASONS.get(first.get("outcome")) if is_wait else first.get("outcome")
+        if not name or (not is_wait and name not in ("jev", "model", "vision")):
+            bad = True
+        if len(parts) != 2 or not end or bad or not scoped:
+            counts["incomplete_operations"] += 1
+            return dict(line, ms=None, outcome="unknown")
+        ms = _duration(first, end)
+        if ms is not None:
+            samples[name].append(ms)
+        return dict(line, why=first.get("outcome"), ms=ms, outcome=end.get("outcome"))
+    attempt, sent, returned, receipt, aborted = (parts.get(k) for k in
+                                                 ("attempt", "dispatch", "returned", "receipt", "aborted"))
+    guard = parts.get("guard")
+    if guard:
+        counts["guard_rejected"] += 1
+    line.update(action=(attempt or {}).get("action"), cid=(sent or attempt or {}).get("cid"),
+                target=(sent or attempt or {}).get("target"), view=(sent or guard or {}).get("view"),
+                dispatch_to_receipt_ms=None, outcome="unknown")
+    if attempt and sent and any(k in attempt and attempt[k] != sent.get(k) for k in ("cid", "target")):
+        bad = True
+    if receipt and finish and receipt["seq"] > finish["seq"]:
+        counts["late_receipts"] += 1
+        line["late"] = True
+    if not bad and scoped and attempt and first == attempt:
+        if aborted and list(parts) in (["attempt", "aborted"], ["attempt", "dispatch", "aborted"],
+                                       ["attempt", "guard", "aborted"]):
+            if sent:
+                counts["missing_receipts"] += 1
+            return dict(line, outcome=aborted.get("outcome"))
+        if (not sent and receipt and receipt.get("outcome") == "rejected" and list(parts) in
+                (["attempt", "returned", "receipt"], ["attempt", "guard", "returned", "receipt"])):
+            return dict(line, outcome="rejected")
+        if (list(parts) == ["attempt", "dispatch", "returned", "receipt"]
+                and sent.get("outcome") == "validated" and receipt.get("outcome") in
+                ("completed", "pending", "rejected", "outcome_unknown")):
+            ms = _duration(sent, returned)
+            samples["dispatch_to_receipt"].append(ms)
+            return dict(line, dispatch_to_receipt_ms=ms, outcome=receipt["outcome"])
+    if sent and not receipt:
+        counts["missing_receipts"] += 1
+    if receipt:
+        counts["unmatched_receipts"] += 1
+    counts["incomplete_operations"] += 1
+    return line
+
+
+def replay(doc, required_commands=None):
+    """Offline only. Each recording belongs to exactly one game process and one monotonic clock."""
+    if required_commands is not None and not uint(required_commands):
+        raise ValueError("required command count must be non-negative")
+    trace = clean_trace(doc)
+    counts, by_seq, groups = Counter(), {}, {}
+    samples = {k: [] for k in ("decision", "jev", "model", "vision", *WAIT_REASONS.values(), "dispatch_to_receipt")}
+    for row in trace["events"]:
+        seq = row["seq"]
+        if seq in by_seq:
+            if by_seq[seq] != row:
+                raise ValueError("conflicting events have the same sequence")
+            counts["duplicate_events"] += 1
+        else:
+            by_seq[seq] = row
+    previous = -1
+    for seq in sorted(by_seq):
+        row = by_seq[seq]
+        if row["us"] < previous:
+            raise ValueError("non-monotonic process clock")
+        previous = row["us"]
+        identity = tuple(row.get(k) for k in ("run", "battle", "turn", "decision"))
+        groups.setdefault(identity, []).append(row)
+    timeline = []
+    for identity, rows in groups.items():
+        scoped = None not in identity
+        begins = [e for e in rows if e["kind"] == "begin"]
+        finishes = [e for e in rows if e["kind"] == "finish"]
+        begin = begins[0] if len(begins) == 1 else None
+        finish = finishes[0] if len(finishes) == 1 else None
+        ms = _duration(begin, finish) if scoped else None
+        if ms is None:
+            counts["incomplete_decisions"] += 1
+        else:
+            samples["decision"].append(ms)
+        if not scoped:
+            counts["unknown_scope"] += 1
+        ops = {}
+        for e in rows:
+            if "op" in e:
+                ops.setdefault(e["op"], []).append(e)
+            elif e["kind"] in ("adjust", "dedup", "fallback", "instruction"):
+                counts[e["kind"]] += 1
+        operations = [_operation(part, scoped, counts, samples, finish) for part in ops.values()]
+        if any(o.get("outcome") in ("outcome_unknown", "pending", "rejected", "not_dispatched", "unknown") for o in operations):
+            counts["decisions_with_unconfirmed_actions_or_gaps"] += 1
+        timeline.append(dict(zip(("run", "battle", "turn", "decision"), identity),
+                             decision_ms=ms, outcome=(finish or {}).get("outcome", "unknown"),
+                             requests=(finish or {}).get("requests"), operations=operations, events=rows))
+    ranked = sorted((d for d in timeline if d["decision_ms"] is not None), key=lambda d: -d["decision_ms"])
+    return {"slowest_decisions": [{k: d[k] for k in ("run", "battle", "turn", "decision", "decision_ms")}
+                                  for d in ranked[:3]],
+            "reported_requests_subtotal": sum(d["requests"] for d in timeline if d["requests"] is not None),
+            "decisions_without_request_count": sum(d["requests"] is None for d in timeline),
+            "session": trace["session"], "clock": "game_process_monotonic_us",
+            "dropped": trace["dropped"], "missing_events": trace["last"] - trace["dropped"] - len(by_seq),
+            "decisions_observed": len(timeline), "counts": dict(counts),
+            "timings_ms": {name: _stats(v) for name, v in samples.items()},
+            "network_only_ms": None, "first_token_ms": None, "opening_to_first_success_receipt_ms": None,
+            "required_human_coordination_commands_observed": required_commands, "timeline": timeline}
+
+
+def render_replay(result, *, summary=False, decision=None):
+    def fmt(x):
+        return "?" if x is None else str(x)
+
+    lines = [f"队友战斗回放  决策 {result['decisions_observed']}  已轮转/裁剪 {result['dropped']}  缺失 {result['missing_events']}",
+             "单位 ms。问号表示未知。模型计时包含服务处理与客户端开销。纯网络、首 token 和开窗时间未知。",
+             "人工确认的必需指令数 " + fmt(result["required_human_coordination_commands_observed"])]
+    lines.append(f"已报告请求小计 {result['reported_requests_subtotal']}  请求数未知的决策 {result['decisions_without_request_count']}")
+    if result["slowest_decisions"]:
+        lines.append("最慢决策  " + "  ".join(f"#{d['decision']} {d['decision_ms']}ms" for d in result["slowest_decisions"]))
+    if not result["timeline"]:
+        lines.append("未录到战斗决策。请检查队友端口、自动出牌与导出时机。")
+    if result["counts"]:
+        lines.append("事件统计  " + "  ".join(f"{k}={v}" for k, v in result["counts"].items()))
+    for name, label in (("decision", "整次决策"), ("jev", "Jev"), ("model", "主模型"),
+                        ("vision", "视觉"), ("support_wait", "等待支援"), ("settle", "等游戏可操作"),
+                        ("pacing", "模型请求间隔"), ("backoff", "限流退避"), ("dispatch_to_receipt", "派发至返回")):
+        stats = result["timings_ms"][name]
+        if stats["samples"]:
+            lines.append(f"{label}  n={stats['samples']}  p50={stats['p50']}  p95={stats['p95']}")
+    if summary:
+        return "\n".join(lines)
+    if decision is not None and not any(d["decision"] == decision for d in result["timeline"]):
+        raise ValueError("decision not present in this export")
+    for d in result["timeline"]:
+        if decision is not None and d["decision"] != decision:
+            continue
+        key = "/".join(fmt(d[k]) for k in ("run", "battle", "turn", "decision"))
+        lines.append(f"局/战/回合/决策 {key}  {d['outcome']}  总耗时 {fmt(d['decision_ms'])}  请求 {fmt(d['requests'])}")
+        ops = {o["op"]: o for o in d["operations"]}
+        for e in d["events"]:
+            kind = e["kind"]
+            if kind in ("request", "wait", "attempt"):
+                op = ops[e["op"]]
+                prefix = f"  #{op['op']} {op['source']} "
+                if kind == "attempt":
+                    v = op.get("view") or {}
+                    facts = " ".join(f"{k}={val}" for k, val in v.items())
+                    lines.append(prefix + f"{op.get('action')} cid={fmt(op.get('cid'))} 目标={fmt(op.get('target'))} "
+                                 + f"{facts} → {op['outcome']} 派发至返回 {fmt(op.get('dispatch_to_receipt_ms'))}")
+                else:
+                    reason = "" if op.get("why") == op["source"] else fmt(op.get("why")) + " "
+                    lines.append(prefix + f"{reason}{fmt(op.get('ms'))} {fmt(op.get('outcome'))}")
+            elif kind in ("adjust", "dedup", "assignment", "instruction", "fallback", "candidate"):
+                desc = " ".join(f"{k}={e[k]}" for k in ("cid", "original", "target", "outcome") if k in e)
+                if kind == "candidate":
+                    desc += " " + " ".join(f"{k}={v}" for k, v in e.get("view", {}).items())
+                lines.append(f"  {kind} {desc}")
+    return "\n".join(lines)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__)
     subs = ap.add_subparsers(dest="command", required=True)
@@ -408,12 +708,29 @@ def main(argv=None):
     rep = subs.add_parser("report", help="summarize a previously recorded file offline")
     rep.add_argument("path", type=Path)
     rep.add_argument("--required-commands", type=int, default=None, help="only if a human actually counted them")
+    export = subs.add_parser("export", help="save recent companion decisions after play (loopback, read-only)")
+    export.add_argument("--port", type=int, required=True)
+    export.add_argument("path", type=Path)
+    play = subs.add_parser("replay", help="offline analysis of an export or saved diagnostics text")
+    play.add_argument("path", type=Path)
+    view = play.add_mutually_exclusive_group()
+    view.add_argument("--json", action="store_true", help="include all sanitized events, timings and operation ids")
+    view.add_argument("--summary", action="store_true", help="show totals and slowest decisions only")
+    view.add_argument("--decision", type=int, help="show totals and details of one decision")
+    play.add_argument("--required-commands", type=int, default=None)
     args = ap.parse_args(argv)
     try:
-        if args.command == "record":
+        if args.command in ("record", "export"):
             if not 1 <= args.port <= 65535:
                 raise ValueError("port outside 1..65535")
-            record(args.port, args.path, args.role)
+            if args.command == "record":
+                record(args.port, args.path, args.role)
+            else:
+                data = export_trace(args.port, args.path)
+                print(f"已导出 {len(data['events'])} 条事件，已轮转 {data['dropped']} 条。")
+        elif args.command == "replay":
+            result = replay(load_trace(args.path), args.required_commands)
+            print(json.dumps(result, indent=2) if args.json else render_replay(result, summary=args.summary, decision=args.decision))
         else:
             with args.path.open(encoding="utf-8") as src:
                 print(json.dumps(report((json.loads(s) for s in src if s.strip()),

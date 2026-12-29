@@ -88,6 +88,7 @@
     <Compile Include="../STS2AIAgent/Game/CombatInstanceIds.cs" Link="Game/CombatInstanceIds.cs" />
     <Compile Include="../STS2AIAgent/Multiplayer/TeamOutbox.cs" Link="Multiplayer/TeamOutbox.cs" />
     <Compile Include="../STS2AIAgent/Agent/TeamReplyCoordinator.cs" Link="Agent/TeamReplyCoordinator.cs" />
+    <Compile Include="../STS2AIAgent/Agent/CoopDiagnostics.cs" Link="Agent/CoopDiagnostics.cs" />
     <Compile Include="../STS2AIAgent/Agent/CoopTurnPlan.cs" Link="Agent/CoopTurnPlan.cs" />
     <Compile Include="..\STS2AIAgent\Agent\AgentLoop.TurnPlan.cs" Link="Agent\AgentLoop.TurnPlan.cs" />
     <Compile Include="..\STS2AIAgent\Agent\TurboPolicy.cs" Link="Agent\TurboPolicy.cs" />

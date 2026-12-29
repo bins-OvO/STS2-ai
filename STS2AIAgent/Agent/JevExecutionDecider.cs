@@ -156,7 +156,9 @@ internal sealed class JevExecutionDecider : IActionDecider
                 attempts++;
                 try
                 {
+                    using var measured = CoopDiagnostics.Current?.Start("request", "jev");
                     response = await _client.SystemOneAsync(request, deadline.Token);
+                    measured?.End("returned");
                     break;
                 }
                 catch (JevException ex) when (attempts == 1 && ex.StatusCode == 429)

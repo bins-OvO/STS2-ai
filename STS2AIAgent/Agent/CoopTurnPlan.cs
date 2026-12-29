@@ -198,7 +198,12 @@ internal sealed class CoopTurnPlan(string baseline, CoopTurnPlan.Round round, Tu
         if (!resolved.Ok) return resolved.StopReason;
         if (!SameTarget(step, resolved, latest)) return TurnPlanStopReasons.TargetGone;
         if (step.Action != "play_card" || step.CardCid is not { } cid) return null;
-        if (round.Unconfirmed.Contains(cid)) return TurnPlanStopReasons.OutcomeUnknown;
+        if (round.Unconfirmed.Contains(cid))
+        {
+            CoopDiagnostics.Current?.Emit("dedup", action: step.Action, cid: cid, target: resolved.TargetIndex,
+                outcome: "outcome_unknown");
+            return TurnPlanStopReasons.OutcomeUnknown;
+        }
         return _sent.Contains(cid) ? TurnPlanStopReasons.CardGone : null;
     }
 
@@ -217,7 +222,10 @@ internal sealed class CoopTurnPlan(string baseline, CoopTurnPlan.Round round, Tu
         var player = Field(combat, "player");
         var hand = Items(combat, "hand").ToArray();
         var card = hand.FirstOrDefault(c => Cid(c) == step.CardCid);
-        var choice = ChooseRedirect(combat, card, target, teamFocus?.Invoke(json), out var eligible, out var committed);
+        var signal = teamFocus?.Invoke(json);
+        if (signal?.type is TeamIntent.FocusFire or TeamIntent.TargetAnnounce)
+            CoopDiagnostics.Current?.Emit("assignment", target: signal.enemy_index, outcome: signal.type);
+        var choice = ChooseRedirect(combat, card, target, signal, out var eligible, out var committed);
         if (!eligible) return false;
         if (choice is { Kind: RedirectKind.Lethal })
         {
@@ -252,6 +260,10 @@ internal sealed class CoopTurnPlan(string baseline, CoopTurnPlan.Round round, Tu
     private enum RedirectKind { Lethal, Vulnerable }
     private sealed record Redirect(int From, long FromId, int To, long ToId, RedirectKind Kind);
     private Redirect? _redirect;
+    internal string Adjustment => _redirect?.Kind switch
+    {
+        RedirectKind.Lethal => "lethal", RedirectKind.Vulnerable => "vulnerable", _ => "setup"
+    };
 
     private static bool Vulnerable(JsonElement combat, int index) =>
         HasPower(Items(combat, "enemies").FirstOrDefault(e => Number(e, "i") == index), "VULNERABLE_POWER");

@@ -2084,6 +2084,8 @@ internal static partial class AgentLoopTests
 
     private sealed class FakeBridge : IGameBridge
     {
+        public CoopDiagnostics.Scope? Scope { get; set; }
+        public CoopDiagnostics.Scope? CaptureTraceScope() => Scope;
         public Queue<string> ActionSnapshots { get; } = new();
         public Queue<string> RawStates { get; } = new();
 

@@ -184,61 +184,19 @@ internal sealed partial class AgentLoop
         reportPhase?.Invoke(PlayPhases.WaitingForGame);
         // One call: the frame that proved actionable is the frame whose state comes back.
         var ready = await _bridge.WaitUntilActionableWithStateAsync(TimeSpan.FromSeconds(20), cancellationToken);
-        checkState?.Invoke(ready.CompactJson);
-        if (!ready.Actionable)
+        using var trace = Diagnostics?.Begin(ready);
+        try
         {
-            return new AgentTurnResult
-            {
-                Error = "Timed out waiting for an actionable state.",
-                StateFingerprint = NoProgressPolicy.Fingerprint(ready.CompactJson),
-                WaitingForGame = true,
-                ToolRounds = 0,
-                RequestsSpent = 0
-            };
+            var result = await PlayReadyAsync(ready, cancellationToken, checkState, reportPhase, observeDecider);
+            trace?.Finish(result);
+            return result;
         }
-
-        var stateJson = ready.CompactJson;
-        settings = _settings();
-        if (settings.NonCombatOnlyEnabled && NonCombatOnlyPolicy.IsCombatSnapshot(stateJson))
+        catch (Exception ex)
         {
-            return WaitForCombat();
+            var partial = ex is AgentTurnCanceledException canceled ? canceled.Receipt : (ex as AutoPlayStoppedException)?.Receipt;
+            trace?.Finish(partial, ex is OperationCanceledException ? "canceled" : "interrupted");
+            throw;
         }
-
-        var escape = await TryEscapeSandpitAsync(stateJson, cancellationToken, checkState, reportPhase);
-        if (escape != null) return escape;
-        // Read before the forced-move check: queued player guidance must reach a model, not be skipped.
-        var playInstruction = _peekPlayInstruction?.Invoke(stateJson);
-        var forced = await TryAutopilotAsync(stateJson, playInstruction != null, cancellationToken, checkState, reportPhase);
-        if (forced != null) return forced;
-
-        // Dual-layer mode: when a decider is wired in, Jev picks the concrete action and the LLM only
-        // plans. A confident-enough Jev answer is executed here and the LLM prompt below never runs;
-        // a low-confidence or failed answer falls through to it, so an unsure fast model can never
-        // strand the turn -- the slow path is always there to take over. The per-role toggle is read
-        // live from settings, so switching the mode off stops Jev on the very next turn without
-        // rebuilding the loop. The companion instance reads the co-op toggle; the host reads solo.
-        var dualLayerOn = _teamContext != null
-            ? settings.DualLayerCoopEnabled
-            : settings.DualLayerSoloEnabled;
-        // A player's one-shot instruction must reach the very next decision, not be skipped by a
-        // confident Jev action. This turn uses the regular model when guidance is queued.
-        var pending = new AgentTurnResult { RequestsSpent = 0 };
-        if (playInstruction == null && dualLayerOn && ResolveDecider() is { } decider && _strategyStore is { } store)
-        {
-            reportPhase?.Invoke(PlayPhases.AskingJev);
-            pending = await TryDecideWithJevAsync(decider, store, cancellationToken, checkState, reportPhase, observeDecider);
-            if (pending.Acted != null || pending.Error != null || pending.WaitingForCombat || pending.PlanStopReason != null)
-            {
-                return pending;
-            }
-        }
-
-        // The fallback half of the same dual-layer engine: when Jev could not commit, the slow model
-        // still works from the planner's standing strategy instead of re-deriving one from the frame.
-        var strategy = dualLayerOn && _strategyStore is { } strategyStore ? strategyStore.Current : null;
-        var resolved = settings.ResolvePlayModel();
-        return await PlayWithModelAsync(settings, resolved, stateJson, pending, cancellationToken, checkState, reportPhase,
-            playInstruction, strategy);
     }
 
     internal static AgentTurnResult WaitForCombat(AgentTurnResult? spent = null) => new()
@@ -366,6 +324,7 @@ internal sealed partial class AgentLoop
                     return Receipt(Loc.T("模型上下文估算超出窗口，已停止发送。请检查模型窗口或输出上限。"), failureKind: FailureKinds.Context);
                 }
                 var dispatched = false;
+                CoopDiagnostics.Operation? measured = null;
                 var request = new LlmRequest
                 {
                     Model = resolved.Model.Model,
@@ -379,6 +338,7 @@ internal sealed partial class AgentLoop
                     OnReasoningDelta = _onReasoningDelta,
                     BeforeRetry = () =>
                     {
+                        measured?.End("retry");
                         // The previous compatibility attempt was sent but supplied no usable usage.
                         ReportContext(context with { Sent = true });
                         dispatched = false;
@@ -401,6 +361,7 @@ internal sealed partial class AgentLoop
                         }
                         requestsSpent++;
                         dispatched = true;
+                        measured = CoopDiagnostics.Current?.Start("request", "model");
                     }
                 };
 
@@ -417,6 +378,7 @@ internal sealed partial class AgentLoop
                     // Simple test clients without that contract dispatch on CompleteAsync itself.
                     if (client is not IDispatchNotifyingLlmClient) request.OnDispatch?.Invoke();
                     completion = await client.CompleteAsync(request, cancellationToken);
+                    measured?.End("returned");
                     requestUsage = completion.Usage;
                     if (completion.Usage != null)
                     {
@@ -439,6 +401,7 @@ internal sealed partial class AgentLoop
                 }
                 finally
                 {
+                    measured?.End(cancellationToken.IsCancellationRequested ? "canceled" : "failed");
                     if (dispatched)
                         ReportContext(context with
                         {
@@ -685,6 +648,7 @@ internal sealed partial class AgentLoop
             cancellationToken.ThrowIfCancellationRequested();
             var client = CreateClient(vision.Endpoint);
             visionRequests = 1;
+            using var measurement = CoopDiagnostics.Current?.Start("request", "vision");
             var completion = await client.CompleteAsync(new LlmRequest
             {
                 Model = vision.Model.Model,
@@ -697,6 +661,7 @@ internal sealed partial class AgentLoop
                 ThinkingMode = vision.Model.ThinkingMode
             }, cancellationToken);
 
+            measurement?.End("returned");
             var caption = string.IsNullOrWhiteSpace(completion.Content)
                 ? "Vision model returned an empty description."
                 : "Vision observation:\n" + completion.Content;
@@ -804,6 +769,9 @@ internal sealed partial class AgentLoop
                 return (null, """{"error":"action is required"}""", null, false, "action is required");
             }
 
+            using var attempt = CoopDiagnostics.Current?.Start("attempt", action: action,
+                cid: ReadInt(args, "card_cid") is >= 0 and var chosen ? (uint)chosen : null,
+                target: ReadInt(args, "target_index"));
             // One snapshot for the legality check and the index validator. They used to be three
             // reads, each rebuilding the whole state on the game thread, and the game can advance
             // between two of them -- which is how the validator could judge an index against a
@@ -923,17 +891,22 @@ internal sealed partial class AgentLoop
                         && !string.Equals(ReadPotionIdAtIndex(latest, optionIndex.Value), expectedPotionId, StringComparison.Ordinal))
                         throw new ApiException(409, "invalid_target", "The potion slot changed before dispatch; read state again.");
                     ValidateSandpitDispatch(latest, action, cardIndex, requireSandpitEscape);
+                    attempt?.Dispatch(latest, _bridge.CaptureTraceScope(), expectedCardCid, targetIndex);
                 });
+            attempt?.Returned();
             if (AgentErrorEnvelope.TryReadError(result, out var bridgeError))
             {
+                attempt?.End("rejected");
                 return (null, result, null, false, bridgeError ?? "act failed");
             }
 
+            var pendingResult = ActIndexValidator.IsUnsettled(result);
+            attempt?.End(pendingResult ? "pending" : CoopTurnPlan.Confirmed(action, result) ? "completed" : "outcome_unknown");
             acceptedAction = action;
             acceptedResponse = result;
             onAccepted?.Invoke(action, result);
 
-            if (ActIndexValidator.IsUnsettled(result))
+            if (pendingResult)
             {
                 if (stopPlanOnPending || (args.RootElement.TryGetProperty("then", out var then)
                     && then.ValueKind == JsonValueKind.Array && then.GetArrayLength() > 0))

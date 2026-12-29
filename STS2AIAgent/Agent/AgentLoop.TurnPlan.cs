@@ -96,6 +96,7 @@ internal sealed partial class AgentLoop
             while (remaining.Count > 0)
             {
                 token.ThrowIfCancellationRequested();
+                CoopDiagnostics.Current?.Candidate(remaining[0], planStateJson);
                 string? checkedSnapshot = null;
                 string current;
                 var actionable = true;
@@ -156,11 +157,16 @@ internal sealed partial class AgentLoop
                         maxPolls: jev == null ? CoopTurnPlan.MaxPolls : 1))
                     {
                         reportPhase?.Invoke(PlayPhases.WaitingForGame);
+                        using var hold = CoopDiagnostics.Current?.Start("wait", "possible_support", step.Action,
+                            step.CardCid, resolved.TargetIndex);
                         await Task.Delay(CoopTurnPlan.PollMs, token);
+                        hold?.End("elapsed");
                         continue;
                     }
                     if (remaining[0] != step)
                     {
+                        CoopDiagnostics.Current?.Emit("adjust", action: remaining[0].Action, cid: remaining[0].CardCid,
+                            target: remaining[0].TargetIndex, original: step.TargetIndex, outcome: coop.Adjustment);
                         step = remaining[0];
                         resolved = TurnPlanPolicy.Resolve(step, current, requireCid: true);
                         if (coop.Blocked(step, resolved, current) is { } changed) return Receipt(changed);
@@ -236,6 +242,7 @@ internal sealed partial class AgentLoop
                     var autoEnd = AutopilotPolicy.Decide(afterPlan.CompactJson, nonCombatOnlyEnabled: false, playerInstructionQueued: false);
                     if (autoEnd.ShouldAct && string.Equals(autoEnd.RuleId, "combat_no_moves", StringComparison.Ordinal))
                     {
+                        CoopDiagnostics.Current?.Select("local");
                         var endReason = ReasonFor(autoEnd);
                         var endArgs = JsonSerializer.Serialize(new { action = "end_turn", reason = endReason }, JsonOptions);
                         reportPhase?.Invoke(PlayPhases.ExecutingAction);

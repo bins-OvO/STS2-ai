@@ -132,6 +132,7 @@ internal sealed partial class AgentRuntime
             reportContext: RecordContextRequest,
             reportSpectatorDwell: ReportSpectatorDwell)
         {
+            Diagnostics = CoopDiagnostics.Enabled ? new CoopDiagnostics() : null,
             TeamFocus = _teamConversation.FocusForFrame
         };
     }
@@ -1183,6 +1184,8 @@ internal sealed partial class AgentRuntime
         });
     }
 
+    internal string? ExportCoopTrace() => _loop.Diagnostics?.Export();
+
     public string ExportDiagnostics()
     {
         IReadOnlyList<string> events;
@@ -1195,7 +1198,7 @@ internal sealed partial class AgentRuntime
             contextPeak = _contextPeak;
         }
 
-        return DiagnosticExport.Render(new DiagnosticSnapshot
+        var text = DiagnosticExport.Render(new DiagnosticSnapshot
         {
             ModVersion = Router.ModVersion,
             Role = InstanceRole.Current,
@@ -1217,6 +1220,9 @@ internal sealed partial class AgentRuntime
             RecentRequestIds = Router.RecentRequestIds(),
             Settings = Settings
         });
+        // Bound clipboard size separately. The local diagnostics route can export the entire ring.
+        return _loop.Diagnostics is { } trace
+            ? text + Environment.NewLine + CoopDiagnostics.Marker + trace.Export(128) + Environment.NewLine : text;
     }
 
     public bool SessionUsageKnown

@@ -6,6 +6,71 @@ namespace STS2AIAgent.Agent;
 
 internal sealed partial class AgentLoop
 {
+    internal CoopDiagnostics? Diagnostics { get; init; }
+
+    private async Task<AgentTurnResult> PlayReadyAsync(ActionableState ready, CancellationToken cancellationToken,
+        Action<string>? checkState, Action<string>? reportPhase, Action<double?>? observeDecider)
+    {
+        checkState?.Invoke(ready.CompactJson);
+        if (!ready.Actionable)
+        {
+            return new AgentTurnResult
+            {
+                Error = "Timed out waiting for an actionable state.",
+                StateFingerprint = NoProgressPolicy.Fingerprint(ready.CompactJson),
+                WaitingForGame = true,
+                ToolRounds = 0,
+                RequestsSpent = 0
+            };
+        }
+
+        var stateJson = ready.CompactJson;
+        var settings = _settings();
+        if (settings.NonCombatOnlyEnabled && NonCombatOnlyPolicy.IsCombatSnapshot(stateJson))
+        {
+            return WaitForCombat();
+        }
+
+        var escape = await TryEscapeSandpitAsync(stateJson, cancellationToken, checkState, reportPhase);
+        if (escape != null) return escape;
+        // Read before the forced-move check: queued player guidance must reach a model, not be skipped.
+        var playInstruction = _peekPlayInstruction?.Invoke(stateJson);
+        if (playInstruction != null) CoopDiagnostics.Current?.Emit("instruction");
+        var forced = await TryAutopilotAsync(stateJson, playInstruction != null, cancellationToken, checkState, reportPhase);
+        if (forced != null) return forced;
+
+        // Dual-layer mode: when a decider is wired in, Jev picks the concrete action and the LLM only
+        // plans. A confident-enough Jev answer is executed here and the LLM prompt below never runs;
+        // a low-confidence or failed answer falls through to it, so an unsure fast model can never
+        // strand the turn -- the slow path is always there to take over. The per-role toggle is read
+        // live from settings, so switching the mode off stops Jev on the very next turn without
+        // rebuilding the loop. The companion instance reads the co-op toggle; the host reads solo.
+        var dualLayerOn = _teamContext != null
+            ? settings.DualLayerCoopEnabled
+            : settings.DualLayerSoloEnabled;
+        // A player's one-shot instruction must reach the very next decision, not be skipped by a
+        // confident Jev action. This turn uses the regular model when guidance is queued.
+        var pending = new AgentTurnResult { RequestsSpent = 0 };
+        if (playInstruction == null && dualLayerOn && ResolveDecider() is { } decider && _strategyStore is { } store)
+        {
+            CoopDiagnostics.Current?.Select("jev");
+            reportPhase?.Invoke(PlayPhases.AskingJev);
+            pending = await TryDecideWithJevAsync(decider, store, cancellationToken, checkState, reportPhase, observeDecider);
+            if (pending.Acted != null || pending.Error != null || pending.WaitingForCombat || pending.PlanStopReason != null)
+            {
+                return pending;
+            }
+        }
+
+        // The fallback half of the same dual-layer engine: when Jev could not commit, the slow model
+        // still works from the planner's standing strategy instead of re-deriving one from the frame.
+        var strategy = dualLayerOn && _strategyStore is { } strategyStore ? strategyStore.Current : null;
+        CoopDiagnostics.Current?.Select("model");
+        var resolved = settings.ResolvePlayModel();
+        return await PlayWithModelAsync(settings, resolved, stateJson, pending, cancellationToken, checkState, reportPhase,
+            playInstruction, strategy);
+    }
+
     // An undecided answer can fall back. A stopped co-op step already has a final receipt
     // for this decision, even when the game changed before any action could be dispatched.
     private async Task<AgentTurnResult> TryDecideWithJevAsync(
@@ -49,7 +114,10 @@ internal sealed partial class AgentLoop
             if (decision.Error != null || string.IsNullOrWhiteSpace(decision.Action)
                 || decision.Confidence is not { } confidence || !double.IsFinite(confidence)
                 || confidence < threshold || confidence > 1 || confidence < 0)
+            {
+                CoopDiagnostics.Current?.Emit("fallback", outcome: decision.Error == null ? "low_confidence" : "unavailable");
                 return Receipt();
+            }
 
             var arguments = decision.ToActArgumentsJson();
             if (_teamContext != null && decision.Action == "play_card")

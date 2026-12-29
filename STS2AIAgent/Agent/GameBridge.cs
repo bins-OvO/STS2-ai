@@ -1,5 +1,7 @@
 using System.Text.Json;
 using MegaCrit.Sts2.Core.Logging;
+using MegaCrit.Sts2.Core.Combat;
+using MegaCrit.Sts2.Core.Runs;
 using STS2AIAgent.Game;
 using STS2AIAgent.Server;
 using STS2AIAgent.Vision;
@@ -19,6 +21,13 @@ internal sealed class GameBridge : IGameBridge
         PropertyNamingPolicy = null,
         WriteIndented = false
     };
+
+    public CoopDiagnostics.Scope? CaptureTraceScope()
+    {
+        if (!CoopDiagnostics.Enabled) return null;
+        try { return CoopDiagnostics.Identify(RunManager.Instance.DebugOnlyGetState(), CombatManager.Instance.DebugOnlyGetState()); }
+        catch (Exception) { return null; } // Missing diagnostic identity cannot block play.
+    }
 
     public Task<string> GetCompactStateJsonAsync(CancellationToken cancellationToken)
     {
@@ -232,23 +241,27 @@ internal sealed class GameBridge : IGameBridge
     /// </summary>
     public async Task<ActionableState> WaitUntilActionableWithStateAsync(TimeSpan timeout, CancellationToken cancellationToken)
     {
-        var (actionable, stateJson) = await WaitActionableCoreAsync(timeout, withState: true, cancellationToken);
+        CoopDiagnostics.Scope? scope = null;
+        var (actionable, stateJson) = await WaitActionableCoreAsync(timeout, withState: true, cancellationToken,
+            value => scope = value);
         if (stateJson == null)
         {
             stateJson = await GameThread.InvokeAsync(() =>
             {
                 StateBuildTiming.Instance.CountActionableBuild();
+                scope = CaptureTraceScope();
                 return SerializeCompactState();
             }, StateReadBudget, cancellationToken);
         }
 
-        return new ActionableState(actionable, stateJson);
+        return new ActionableState(actionable, stateJson, scope);
     }
 
     private async Task<(bool Actionable, string? StateJson)> WaitActionableCoreAsync(
         TimeSpan timeout,
         bool withState,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Action<CoopDiagnostics.Scope?>? capture = null)
     {
         var deadline = DateTime.UtcNow + timeout;
         string? stuckActionType = null;
@@ -307,6 +320,7 @@ internal sealed class GameBridge : IGameBridge
                     // Same game-thread unit as the probe, so the state the decision reads is the frame
                     // that was judged actionable -- not one a frame later.
                     StateBuildTiming.Instance.CountActionableBuild();
+                    capture?.Invoke(CaptureTraceScope());
                     return (true, SerializeCompactState());
                 }, probeBudget, cancellationToken);
             }

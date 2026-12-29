@@ -4,6 +4,9 @@ namespace STS2AIAgent.Agent;
 
 internal interface IGameBridge
 {
+    // Called inside the same game-thread work as the frame, never from the model thread.
+    CoopDiagnostics.Scope? CaptureTraceScope() => null;
+
     Task<string> GetCompactStateJsonAsync(CancellationToken cancellationToken);
 
     Task<string> GetRawStateJsonAsync(CancellationToken cancellationToken);
@@ -58,7 +61,7 @@ internal interface IGameBridge
     async Task<ActionableState> WaitUntilActionableWithStateAsync(TimeSpan timeout, CancellationToken cancellationToken)
     {
         var actionable = await WaitUntilActionableAsync(timeout, cancellationToken);
-        return new ActionableState(actionable, await GetCompactStateJsonAsync(cancellationToken));
+        return new ActionableState(actionable, await GetCompactStateJsonAsync(cancellationToken), CaptureTraceScope());
     }
 
     Task<byte[]?> CaptureScreenshotJpegAsync(CancellationToken cancellationToken);
@@ -99,7 +102,7 @@ internal static class FailureKinds
 }
 
 /// <summary>The outcome of <see cref="IGameBridge.WaitUntilActionableWithStateAsync"/>.</summary>
-internal sealed record ActionableState(bool Actionable, string CompactJson);
+internal sealed record ActionableState(bool Actionable, string CompactJson, CoopDiagnostics.Scope? TraceScope = null);
 
 internal sealed class AgentTurnResult
 {

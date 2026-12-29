@@ -35,7 +35,7 @@ internal static partial class AgentLoopTests
     }
 
     private static AgentLoop FastLoop(FakeBridge bridge, CoopJevClient jev, ScriptedClientFactory llm,
-        bool plans = true, Func<string, TeamIntent?>? focus = null)
+        bool plans = true, Func<string, TeamIntent?>? focus = null, CoopDiagnostics? diagnostics = null)
     {
         var settings = AgentSettings.CreateDefault();
         settings.DualLayerCoopEnabled = true;
@@ -43,7 +43,7 @@ internal static partial class AgentLoopTests
         settings.TurnPlansEnabled = plans;
         settings.SpectatorHighlightMs = 0;
         return new AgentLoop(bridge, llm, () => settings, teamContext: () => null, decider: new JevExecutionDecider(jev, "offline"),
-            strategyStore: new StrategyStore()) { TeamFocus = focus };
+            strategyStore: new StrategyStore()) { TeamFocus = focus, Diagnostics = diagnostics };
     }
 
     public static async Task Coop_JevPinsTheDecisionCard()
